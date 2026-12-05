@@ -226,7 +226,7 @@ struct BatchImportView: View {
                 }
             }
             .buttonStyle(.brand)
-            .disabled(model.selectedCount == 0 || model.isSaving || model.isAnalyzing)
+            .disabled(model.selectedCount == 0 || model.isSaving || model.hasSaved || model.isAnalyzing)
         }
         .padding(.horizontal)
         .padding(.vertical, 10)
@@ -234,11 +234,11 @@ struct BatchImportView: View {
     }
 
     private func save() {
-        let selected = model.selectedCount
         Task {
-            let saved = await model.save(context: modelContext, settings: settings)
-            if saved < selected {
-                unsavedCount = selected - saved
+            // 連打の 2 回目以降は nil が返る。何もしない（「保存できなかった」と誤って出さない。監査 F54000b077c）。
+            guard let outcome = await model.save(context: modelContext, settings: settings) else { return }
+            if outcome.unsaved > 0 {
+                unsavedCount = outcome.unsaved
                 showsSaveFailure = true
             } else {
                 dismiss()

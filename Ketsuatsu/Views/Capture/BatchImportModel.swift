@@ -29,6 +29,8 @@ final class BatchImportModel {
     private(set) var items: [Item]
     private(set) var analyzedCount = 0
     private(set) var isSaving = false
+    /// 保存を一度行ったか。まとめて記録の保存は 1 回だけにする（連打で同じ記録を二重に保存しないため）。
+    private(set) var hasSaved = false
 
     private let defaultArm: MeasurementArm
 
@@ -119,14 +121,27 @@ final class BatchImportModel {
 
     // MARK: - 保存
 
-    /// 選ばれている記録をまとめて保存し、保存できた件数を返す。
+    /// まとめて記録の保存の結果。
+    struct SaveOutcome: Equatable {
+        /// 保存しようとした件数（選ばれていた件数）
+        var selected: Int
+        /// 端末に保存できた件数
+        var saved: Int
+        /// 保存できなかった件数（0 なら画面を閉じてよい）
+        var unsaved: Int { max(0, selected - saved) }
+    }
+
+    /// 選ばれている記録をまとめて保存する。
+    /// - Returns: 選んだ件数と保存できた件数。保存中・保存済みのとき（連打の 2 回目以降）は nil で、何もしない。
     @discardableResult
-    func save(context: ModelContext, settings: AppSettings) async -> Int {
-        guard !isSaving else { return 0 }
+    func save(context: ModelContext, settings: AppSettings) async -> SaveOutcome? {
+        guard !isSaving, !hasSaved else { return nil }
         isSaving = true
+        hasSaved = true
         defer { isSaving = false }
 
         let entries = items.filter { $0.isIncluded && $0.canSave }.map { (draft: $0.draft, reading: $0.result) }
-        return await RecordService.createBatch(from: entries, context: context, settings: settings)
+        let saved = await RecordService.createBatch(from: entries, context: context, settings: settings)
+        return SaveOutcome(selected: entries.count, saved: saved)
     }
 }
