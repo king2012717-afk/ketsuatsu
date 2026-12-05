@@ -11,6 +11,9 @@ enum RecordService {
         var skipped: Int
     }
 
+    /// ヘルスケアへの書き出しと削除。テストで差し替えられる。
+    static var healthKit: HealthKitWriting = HealthKitService.shared
+
     /// 変更を端末に保存する処理。テストで保存の失敗を再現するために差し替えられる。
     static var saveContext: (ModelContext) throws -> Void = { try $0.save() }
 
@@ -101,7 +104,11 @@ enum RecordService {
 
         let persisted = persist(context)
 
-        await syncToHealthKitIfNeeded(record, settings: settings)
+        // ヘルスケアへ書き出したら、その UUID も端末に保存する（保存しないと、次の起動で「未書き出し」に見え、
+        // 「ヘルスケアへ書き出す」で同じ記録をもう一度書き出してしまう。監査 F4424760821）。
+        if await syncToHealthKitIfNeeded(record, settings: settings) {
+            _ = persist(context)
+        }
         return (record, persisted)
     }
 
@@ -168,11 +175,24 @@ enum RecordService {
         let saved = persist(context)
 
         // ヘルスケア側は更新できないので、書き出し済みなら消して書き直す。
+        // 消せなかったときは UUID を残し、書き直しもしない（古いサンプルが残ったまま新しいサンプルを足すと、
+        // ヘルスケアに同じ測定が 2 件並ぶ。監査 F81ae12118e）。次に編集したときに、もう一度消してから書き直す。
+        var healthKitChanged = false
         if let uuid = record.healthKitUUID {
-            try? await HealthKitService.shared.delete(uuidString: uuid)
-            record.healthKitUUID = nil
+            do {
+                try await healthKit.delete(uuidString: uuid)
+                record.healthKitUUID = nil
+                healthKitChanged = true
+                await syncToHealthKitIfNeeded(record, settings: settings)
+            } catch {
+                #if DEBUG
+                print("RecordService: ヘルスケアの古いサンプルを消せなかったため、書き直しを見送りました: \(error)")
+                #endif
+            }
+        } else {
+            healthKitChanged = await syncToHealthKitIfNeeded(record, settings: settings)
         }
-        await syncToHealthKitIfNeeded(record, settings: settings)
+        guard healthKitChanged else { return saved }
         // ヘルスケアの UUID を書き換えたぶんも保存する。最後の保存の結果が、端末に残っている状態。
         return persist(context) && saved
     }
@@ -182,7 +202,7 @@ enum RecordService {
     @discardableResult
     static func delete(_ record: BPRecord, context: ModelContext) async -> Bool {
         if let uuid = record.healthKitUUID {
-            try? await HealthKitService.shared.delete(uuidString: uuid)
+            try? await healthKit.delete(uuidString: uuid)
         }
         context.delete(record)
         return persist(context)
@@ -196,7 +216,7 @@ enum RecordService {
         guard let records = try? context.fetch(descriptor) else { return false }
         for record in records {
             if let uuid = record.healthKitUUID {
-                try? await HealthKitService.shared.delete(uuidString: uuid)
+                try? await healthKit.delete(uuidString: uuid)
             }
             context.delete(record)
         }
@@ -205,21 +225,25 @@ enum RecordService {
 
     // MARK: - ヘルスケア
 
-    private static func syncToHealthKitIfNeeded(_ record: BPRecord, settings: AppSettings) async {
-        guard settings.healthKitSyncEnabled, HealthKitService.shared.canWrite else { return }
-        let uuid = try? await HealthKitService.shared.save(
+    /// 設定でヘルスケア連携が有効なら書き出し、UUID を記録に入れる。
+    /// - Returns: 書き出して UUID を入れたか（入れたら呼び出し側で保存する）。
+    @discardableResult
+    private static func syncToHealthKitIfNeeded(_ record: BPRecord, settings: AppSettings) async -> Bool {
+        guard settings.healthKitSyncEnabled, healthKit.canWrite else { return false }
+        guard let uuid = try? await healthKit.save(
             systolic: record.systolic,
             diastolic: record.diastolic,
             pulse: record.pulse,
             date: record.measuredAt
-        )
+        ) else { return false }
         record.healthKitUUID = uuid
+        return true
     }
 
     /// 書き出しが済んでいない記録をまとめてヘルスケアへ送る。
     @discardableResult
     static func exportPendingToHealthKit(context: ModelContext, settings: AppSettings) async -> Int {
-        guard HealthKitService.shared.canWrite else { return 0 }
+        guard healthKit.canWrite else { return 0 }
         let descriptor = FetchDescriptor<BPRecord>(
             predicate: #Predicate<BPRecord> { $0.healthKitUUID == nil },
             sortBy: [SortDescriptor(\.measuredAt)]
@@ -228,7 +252,7 @@ enum RecordService {
 
         var exported = 0
         for record in records where record.source != .healthKit {
-            if let uuid = try? await HealthKitService.shared.save(
+            if let uuid = try? await healthKit.save(
                 systolic: record.systolic,
                 diastolic: record.diastolic,
                 pulse: record.pulse,
