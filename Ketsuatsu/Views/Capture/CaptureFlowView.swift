@@ -23,7 +23,9 @@ struct CaptureFlowView: View {
 
     private enum Phase {
         case picking
-        case analyzing(PickedPhoto)
+        /// 選んだ写真を読み込んでいる（写真ライブラリから選んだとき）
+        case loading(PickedPhoto)
+        case analyzing(LoadedPhoto)
         case review(BPDraft, BPParseResult, [String])
         case batch([PickedPhoto])
         case failed(String)
@@ -34,6 +36,10 @@ struct CaptureFlowView: View {
         case .picking:
             picker
                 .ignoresSafeArea()
+
+        case .loading(let photo):
+            AnalyzingView(image: nil) { dismiss() }
+                .task { await load(photo) }
 
         case .analyzing(let photo):
             AnalyzingView(image: photo.image) { dismiss() }
@@ -79,14 +85,22 @@ struct CaptureFlowView: View {
         case 1:
             // 記録の開始は「写真を選び終えた」操作で数える（画面の表示時には送らない。仕様書 4-7）。
             AppAnalytics.entryStarted(.photo)
-            phase = .analyzing(photos[0])
+            phase = .loading(photos[0])
         default:
             AppAnalytics.entryStarted(.photoBatch)
             phase = .batch(photos)
         }
     }
 
-    private func analyze(_ photo: PickedPhoto) async {
+    private func load(_ photo: PickedPhoto) async {
+        if let loaded = await photo.load() {
+            phase = .analyzing(loaded)
+        } else {
+            phase = .failed("写真を読み込めませんでした。別の写真を選んでください。")
+        }
+    }
+
+    private func analyze(_ photo: LoadedPhoto) async {
         do {
             let output = try await BPImageRecognizer.recognize(image: photo.image)
             let draft = BPDraft(
@@ -104,21 +118,24 @@ struct CaptureFlowView: View {
 
 /// 読み取り中の表示。
 private struct AnalyzingView: View {
-    let image: UIImage
+    /// 読み込み中で、まだ画像が無いときは nil。
+    let image: UIImage?
     var onCancel: () -> Void
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 260)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardCornerRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.cardCornerRadius, style: .continuous)
-                            .strokeBorder(Theme.brand.opacity(0.4), lineWidth: 2)
-                    )
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxHeight: 260)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.cardCornerRadius, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.cardCornerRadius, style: .continuous)
+                                .strokeBorder(Theme.brand.opacity(0.4), lineWidth: 2)
+                        )
+                }
 
                 ProgressView()
                     .controlSize(.large)

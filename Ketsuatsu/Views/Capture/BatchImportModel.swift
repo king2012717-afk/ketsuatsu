@@ -13,8 +13,8 @@ final class BatchImportModel {
 
     struct Item: Identifiable {
         let id = UUID()
-        /// 解析が終わるまで保持する元画像。終わったら解放する。
-        var image: UIImage?
+        /// 写真の読み込み方。画像そのものは持たず、読み取る直前に 1 枚ずつ読み込む。読み取りが終わったら手放す。
+        var photo: PickedPhoto?
         var thumbnail: UIImage?
         var draft: BPDraft
         var result: BPParseResult?
@@ -33,19 +33,20 @@ final class BatchImportModel {
     private(set) var hasSaved = false
 
     private let defaultArm: MeasurementArm
+    /// 1 枚の画像を読み取る処理。テストで差し替えられる。
+    private let recognize: (UIImage) async -> BPParseResult?
 
-    init(photos: [PickedPhoto], defaultArm: MeasurementArm) {
+    init(
+        photos: [PickedPhoto],
+        defaultArm: MeasurementArm,
+        recognize: @escaping (UIImage) async -> BPParseResult? = { try? await BPImageRecognizer.recognize(image: $0).result }
+    ) {
         self.defaultArm = defaultArm
+        self.recognize = recognize
         self.items = photos.map { photo in
-            Item(
-                image: photo.image,
-                draft: BPDraft(measuredAt: photo.capturedAt ?? Date(), arm: defaultArm)
-            )
-        }
-        // 撮影日時が取れた写真は、その日時を測定日時として使う。
-        for index in items.indices {
-            items[index].draft.source = .photo
-            items[index].draft.usesPhotoCaptureDate = photos[index].capturedAt != nil
+            var draft = BPDraft(measuredAt: Date(), arm: defaultArm)
+            draft.source = .photo
+            return Item(photo: photo, draft: draft)
         }
     }
 
@@ -58,30 +59,37 @@ final class BatchImportModel {
 
     // MARK: - 解析
 
+    /// 写真を 1 枚ずつ「読み込む → 読み取る → 手放す」。同時に持つ大きな画像は 1 枚だけ（監査 F967aa42d39）。
     func analyze() async {
         for index in items.indices where !items[index].isAnalyzed {
-            guard let image = items[index].image else { continue }
-
-            let thumbnail = ImageProcessing.thumbnail(from: image)
-            let photoData = ImageProcessing.jpegData(from: image)
-            let output = try? await BPImageRecognizer.recognize(image: image)
+            let photo = items[index].photo
+            // 読み込み方も手放す（写真ライブラリの参照を持ち続けないため）。
+            items[index].photo = nil
+            let loaded = await photo?.load()
 
             guard index < items.count else { return }
             var draft = items[index].draft
-            if let result = output?.result {
-                draft.systolic = result.systolic
-                draft.diastolic = result.diastolic
-                draft.pulse = result.pulse
+            if let loaded {
+                // 撮影日時が取れた写真は、その日時を測定日時として使う。
+                if let capturedAt = loaded.capturedAt {
+                    draft.measuredAt = capturedAt
+                    draft.slot = MeasurementSlot.inferred(from: capturedAt)
+                    draft.usesPhotoCaptureDate = true
+                }
+                items[index].thumbnail = ImageProcessing.thumbnail(from: loaded.image)
+                draft.photoData = ImageProcessing.jpegData(from: loaded.image)
+                let result = await recognize(loaded.image)
+                if let result {
+                    draft.systolic = result.systolic
+                    draft.diastolic = result.diastolic
+                    draft.pulse = result.pulse
+                }
+                items[index].result = result
             }
-            draft.photoData = photoData
 
             items[index].draft = draft
-            items[index].result = output?.result
-            items[index].thumbnail = thumbnail
             items[index].isAnalyzed = true
             items[index].isIncluded = draft.isValid
-            // 大きな画像はここで手放してメモリを抑える。
-            items[index].image = nil
             analyzedCount += 1
         }
     }

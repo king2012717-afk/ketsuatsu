@@ -91,4 +91,107 @@ final class BatchImportModelTests: XCTestCase {
         XCTAssertEqual(BatchImportModel.SaveOutcome(selected: 3, saved: 3).unsaved, 0)
         XCTAssertEqual(BatchImportModel.SaveOutcome(selected: 0, saved: 0).unsaved, 0)
     }
+
+    // MARK: - 画像を 1 枚ずつ読む（監査 F967aa42d39）
+
+    /// 読み込みと読み取りの順番を記録する。
+    @MainActor
+    private final class Recorder {
+        var events: [String] = []
+        var loading = 0
+        var maxLoading = 0
+    }
+
+    @MainActor
+    private func trackedPhoto(_ number: Int, recorder: Recorder, capturedAt: Date? = nil) -> PickedPhoto {
+        let image = smallImage()
+        return PickedPhoto {
+            await MainActor.run {
+                recorder.loading += 1
+                recorder.maxLoading = max(recorder.maxLoading, recorder.loading)
+                recorder.events.append("読み込み\(number)")
+            }
+            await Task.yield()
+            await MainActor.run { recorder.loading -= 1 }
+            return LoadedPhoto(image: image, capturedAt: capturedAt)
+        }
+    }
+
+    /// 1 枚目の読み取りが終わってから 2 枚目を読み込む。同時に読み込むのは 1 枚だけ。
+    @MainActor
+    func testLoadsAndRecognizesOnePhotoAtATime() async {
+        let recorder = Recorder()
+        var recognized = 0
+        let model = BatchImportModel(
+            photos: (1...3).map { trackedPhoto($0, recorder: recorder) },
+            defaultArm: .unspecified,
+            recognize: { _ in
+                recognized += 1
+                recorder.events.append("読み取り\(recognized)")
+                return BPParseResult(systolic: 120, diastolic: 80, pulse: 60, confidence: 0.9)
+            }
+        )
+
+        await model.analyze()
+
+        XCTAssertEqual(recorder.events, ["読み込み1", "読み取り1", "読み込み2", "読み取り2", "読み込み3", "読み取り3"])
+        XCTAssertEqual(recorder.maxLoading, 1)
+        XCTAssertEqual(model.analyzedCount, 3)
+        XCTAssertFalse(model.isAnalyzing)
+        XCTAssertTrue(model.items.allSatisfy { $0.photo == nil }, "読み終えた写真の読み込み方は手放す")
+        XCTAssertTrue(model.items.allSatisfy { $0.thumbnail != nil && $0.draft.photoData != nil })
+        XCTAssertEqual(model.selectedCount, 3)
+    }
+
+    /// 撮影日時は、読み込んだときに分かった値を測定日時に使う。
+    @MainActor
+    func testUsesCaptureDateFoundWhenLoading() async {
+        let capturedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let model = BatchImportModel(
+            photos: [trackedPhoto(1, recorder: Recorder(), capturedAt: capturedAt)],
+            defaultArm: .unspecified,
+            recognize: { _ in nil }
+        )
+
+        await model.analyze()
+
+        XCTAssertEqual(model.items[0].draft.measuredAt, capturedAt)
+        XCTAssertEqual(model.items[0].capturedAt, capturedAt)
+        XCTAssertEqual(model.items[0].draft.slot, MeasurementSlot.inferred(from: capturedAt))
+    }
+
+    /// 読み込めなかった写真は「読み取れなかった」として残り、解析は先へ進む（止まらない）。
+    @MainActor
+    func testPhotoThatCannotBeLoadedIsMarkedFailed() async {
+        let model = BatchImportModel(
+            photos: [PickedPhoto { nil }, PickedPhoto(image: smallImage(), capturedAt: nil)],
+            defaultArm: .unspecified,
+            recognize: { _ in BPParseResult(systolic: 120, diastolic: 80, confidence: 0.9) }
+        )
+
+        await model.analyze()
+
+        XCTAssertFalse(model.isAnalyzing)
+        XCTAssertEqual(model.failedCount, 1)
+        XCTAssertEqual(model.selectedCount, 1)
+        XCTAssertNil(model.items[0].thumbnail)
+    }
+
+    /// 画像のデータから、全体をデコードせずに指定の大きさまで縮める。
+    func testDownsamplesImageData() throws {
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 300), format: {
+            let format = UIGraphicsImageRendererFormat.default()
+            format.scale = 1
+            return format
+        }()).image { context in
+            UIColor.gray.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+        }
+        let data = try XCTUnwrap(large.jpegData(compressionQuality: 0.8))
+
+        let small = try XCTUnwrap(ImageProcessing.downsampledImage(from: data, maxPixelSize: 100))
+
+        XCTAssertEqual(max(small.size.width * small.scale, small.size.height * small.scale), 100, accuracy: 1)
+        XCTAssertNil(ImageProcessing.downsampledImage(from: Data([0, 1, 2]), maxPixelSize: 100))
+    }
 }
