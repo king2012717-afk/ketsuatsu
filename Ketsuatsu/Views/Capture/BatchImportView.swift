@@ -64,7 +64,7 @@ struct BatchImportView: View {
             .alert("保存できなかった記録があります", isPresented: $showsSaveFailure) {
                 Button("OK") { dismiss() }
             } message: {
-                Text(SaveFailureMessage.batch(unsavedCount: unsavedCount))
+                Text(SaveFailureMessage.batch(unsavedCount: unsavedCount).message)
             }
         }
     }

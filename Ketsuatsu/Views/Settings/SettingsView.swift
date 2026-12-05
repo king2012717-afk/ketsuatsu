@@ -283,8 +283,12 @@ struct SettingsView: View {
     private func deleteAll() {
         Task {
             isWorking = true
-            await RecordService.deleteAll(context: modelContext)
+            let saved = await RecordService.deleteAll(context: modelContext)
             isWorking = false
+            if !saved {
+                let failure = SaveFailureMessage.deleteAll
+                message = AlertMessage(title: failure.title, body: failure.message)
+            }
         }
     }
 }

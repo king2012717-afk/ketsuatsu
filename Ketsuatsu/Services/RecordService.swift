@@ -11,6 +11,22 @@ enum RecordService {
         var skipped: Int
     }
 
+    /// 変更を端末に保存する処理。テストで保存の失敗を再現するために差し替えられる。
+    static var saveContext: (ModelContext) throws -> Void = { try $0.save() }
+
+    /// 変更を端末に保存し、保存できたかを返す。失敗を握りつぶさず、呼び出し側で利用者に伝える（仕様書 4-2）。
+    private static func persist(_ context: ModelContext) -> Bool {
+        do {
+            try saveContext(context)
+            return true
+        } catch {
+            #if DEBUG
+            print("RecordService: 変更の保存に失敗しました: \(error)")
+            #endif
+            return false
+        }
+    }
+
     // MARK: - 作成・更新・削除
 
     /// 1 件を記録する（手入力・写真 1 枚）。
@@ -83,16 +99,7 @@ enum RecordService {
         )
         context.insert(record)
 
-        let persisted: Bool
-        do {
-            try context.save()
-            persisted = true
-        } catch {
-            persisted = false
-            #if DEBUG
-            print("RecordService: 記録の保存に失敗しました: \(error)")
-            #endif
-        }
+        let persisted = persist(context)
 
         await syncToHealthKitIfNeeded(record, settings: settings)
         return (record, persisted)
@@ -142,8 +149,11 @@ enum RecordService {
         ReviewPrompter.requestIfAppropriate(completedEntries: tracker.completedEntries)
     }
 
-    static func update(_ record: BPRecord, with draft: BPDraft, context: ModelContext, settings: AppSettings) async {
-        guard let systolic = draft.systolic, let diastolic = draft.diastolic else { return }
+    /// 記録を書き換えて保存する。
+    /// - Returns: 端末に保存できたか。false のときは、画面に「変更を保存できませんでした」と出す。
+    @discardableResult
+    static func update(_ record: BPRecord, with draft: BPDraft, context: ModelContext, settings: AppSettings) async -> Bool {
+        guard let systolic = draft.systolic, let diastolic = draft.diastolic else { return false }
 
         record.measuredAt = draft.measuredAt
         record.systolic = systolic
@@ -155,7 +165,7 @@ enum RecordService {
         record.tookMedication = draft.tookMedication
         record.photoData = settings.savePhotoWithRecord ? draft.photoData : nil
         record.touch()
-        try? context.save()
+        let saved = persist(context)
 
         // ヘルスケア側は更新できないので、書き出し済みなら消して書き直す。
         if let uuid = record.healthKitUUID {
@@ -163,27 +173,34 @@ enum RecordService {
             record.healthKitUUID = nil
         }
         await syncToHealthKitIfNeeded(record, settings: settings)
-        try? context.save()
+        // ヘルスケアの UUID を書き換えたぶんも保存する。最後の保存の結果が、端末に残っている状態。
+        return persist(context) && saved
     }
 
-    static func delete(_ record: BPRecord, context: ModelContext) async {
+    /// 記録を 1 件削除する。
+    /// - Returns: 削除を端末に保存できたか。false のときは、画面に「削除を保存できませんでした」と出す。
+    @discardableResult
+    static func delete(_ record: BPRecord, context: ModelContext) async -> Bool {
         if let uuid = record.healthKitUUID {
             try? await HealthKitService.shared.delete(uuidString: uuid)
         }
         context.delete(record)
-        try? context.save()
+        return persist(context)
     }
 
-    static func deleteAll(context: ModelContext) async {
+    /// すべての記録を削除する。
+    /// - Returns: 削除を端末に保存できたか（記録を読み出せなかったときも false）。
+    @discardableResult
+    static func deleteAll(context: ModelContext) async -> Bool {
         let descriptor = FetchDescriptor<BPRecord>()
-        guard let records = try? context.fetch(descriptor) else { return }
+        guard let records = try? context.fetch(descriptor) else { return false }
         for record in records {
             if let uuid = record.healthKitUUID {
                 try? await HealthKitService.shared.delete(uuidString: uuid)
             }
             context.delete(record)
         }
-        try? context.save()
+        return persist(context)
     }
 
     // MARK: - ヘルスケア
