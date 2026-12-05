@@ -9,7 +9,7 @@
 	    App Store の検証で ITMS-91064（Invalid tracking information）になる（1.3 (2) で発生）
 	  - ATT（トラッキングの確認）は広告 SDK のために出す。許可されたときは SDK が IDFA を使うので、
 	    デバイス ID と広告データは「トラッキングに使用＝はい」、製品の操作は「いいえ」。
-	    App Store Connect の「App のプライバシー」も同じ内容で回答する（Store/store-listing.md）
+	    App Store Connect の「App のプライバシー」も同じ内容で回答する（AppStoreAssets/store-listing.md）
 	-->
 	<key>NSPrivacyTracking</key>
 	<false/>
@@ -22,7 +22,7 @@
 	  - 広告: Unity LevelPlay（ironSource Ads／Unity Ads）… 目的「サードパーティ広告」
 	  - アクセス解析: Firebase Analytics（FirebaseAnalyticsCore。IDFA は扱わない）… 目的「アナリティクス」
 	    送るのは操作のイベントのみで、健康情報・個人情報は含めない（FIREBASE_ANALYTICS.md）。
-	  App Store Connect の「App のプライバシー」も同じ内容で回答する（Store/store-listing.md）。
+	  App Store Connect の「App のプライバシー」も同じ内容で回答する（AppStoreAssets/store-listing.md）。
 	-->
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array>
