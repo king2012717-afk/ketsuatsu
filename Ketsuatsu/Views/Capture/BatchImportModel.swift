@@ -31,6 +31,7 @@ final class BatchImportModel {
     private(set) var isSaving = false
     /// 保存を一度行ったか。まとめて記録の保存は 1 回だけにする（連打で同じ記録を二重に保存しないため）。
     private(set) var hasSaved = false
+    private var isRunningAnalysis = false
 
     private let defaultArm: MeasurementArm
     /// 1 枚の画像を読み取る処理。テストで差し替えられる。
@@ -61,6 +62,11 @@ final class BatchImportModel {
 
     /// 写真を 1 枚ずつ「読み込む → 読み取る → 手放す」。同時に持つ大きな画像は 1 枚だけ（監査 F967aa42d39）。
     func analyze() async {
+        // 二重に走らせない（同じ写真の読み込み方を、片方が手放したあとで読もうとしないため）。
+        guard !isRunningAnalysis else { return }
+        isRunningAnalysis = true
+        defer { isRunningAnalysis = false }
+
         for index in items.indices where !items[index].isAnalyzed {
             let photo = items[index].photo
             // 読み込み方も手放す（写真ライブラリの参照を持ち続けないため）。
