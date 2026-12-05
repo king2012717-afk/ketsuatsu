@@ -10,6 +10,8 @@ import Observation
 ///   パーソナライズするかどうかは LevelPlay 側の同意設定で決まるので、
 ///   「興味に合わせない」を選んだ人が ATT で許可しても、広告はパーソナライズされない。
 /// - 選択が済むまで広告 SDK を起動せず、バナーも作らない。
+/// - SDK を呼ぶ入口（同意画面で選んだとき・前面に戻ったとき・設定で選び直したとき）では、どれも最初に
+///   `leaveSwiftUIUpdate()` で SwiftUI の更新処理から抜けてから SDK を呼ぶ（仕様書 1-13）。
 @MainActor
 @Observable
 final class PrivacyConsentManager {
@@ -50,6 +52,7 @@ final class PrivacyConsentManager {
         isProcessing = true
         defer { isProcessing = false }
 
+        await leaveSwiftUIUpdate()
         applyPrivacySettings(for: choice, beforeInitialization: true)
         await requestTrackingIfNeeded()
 
@@ -60,6 +63,8 @@ final class PrivacyConsentManager {
 
     /// アプリが前面に出たときに呼ぶ。同意済みなら、ATT（未決定のときだけ）→ SDK 初期化へ進む。
     func resumeIfConsented() async {
+        // 前面に戻ったとき（起動直後を含む）は、SwiftUI の画面更新の途中で呼ばれる。先に抜けてから SDK を呼ぶ。
+        await leaveSwiftUIUpdate()
         if canRequestAds {
             // 同意と ATT は済んでいる。SDK の初期化に失敗していたときだけ、ここで再初期化を試す（仕様書 1-10）。
             LevelPlayBannerController.shared.retryIfInitializationFailed()
@@ -75,10 +80,16 @@ final class PrivacyConsentManager {
     }
 
     /// 設定画面で選び直したとき。SDK の起動後でも反映できる GDPR／CCPA の設定だけを更新する。
+    /// 画面のスイッチの表示はすぐに変え、SDK への反映は SwiftUI の更新処理から抜けてから行う（仕様書 1-13）。
     func change(to choice: Choice) {
         self.choice = choice
         defaults.set(choice.rawValue, forKey: Self.choiceKey)
-        applyPrivacySettings(for: choice, beforeInitialization: false)
+        Task { @MainActor [weak self] in
+            await leaveSwiftUIUpdate()
+            // 待っている間にもう一度選び直されていたら、最後の選択だけを反映する。
+            guard let self, self.choice == choice else { return }
+            self.applyPrivacySettings(for: choice, beforeInitialization: false)
+        }
     }
 
     // MARK: - 内部

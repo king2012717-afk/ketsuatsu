@@ -57,24 +57,26 @@ final class LevelPlayBannerController: ObservableObject {
     }
 }
 
+/// バナーを置く入れ物。`LPMBannerAdView` の生成と読み込みは `makeUIView` の中では行わず、
+/// SwiftUI の更新処理から抜けてから行う（仕様書 1-13：広告オブジェクトの生成とロードも SDK の呼び出し）。
 private struct LevelPlayBannerRepresentable: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> LPMBannerAdView {
-        let banner = LPMBannerAdView(adUnitId: AdConfig.bannerUnitID)
-        context.coordinator.banner = banner
-        banner.setDelegate(context.coordinator)
-        if let viewController = Self.topViewController() {
-            banner.loadAd(with: viewController)
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        let coordinator = context.coordinator
+        Task { @MainActor in
+            await leaveSwiftUIUpdate()
+            coordinator.attachBanner(to: container)
         }
-        return banner
+        return container
     }
 
-    func updateUIView(_ uiView: LPMBannerAdView, context: Context) {}
+    func updateUIView(_ uiView: UIView, context: Context) {}
 
-    static func dismantleUIView(_ uiView: LPMBannerAdView, coordinator: Coordinator) {
-        coordinator.banner = nil
-        uiView.destroy()
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.detachBanner()
     }
 
     private static func topViewController() -> UIViewController? {
@@ -91,7 +93,7 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
     /// 読み込みに失敗したときは、間隔を延ばしながら上限回数まで再試行する（仕様書 1-10）。
     /// アプリが背面にいる間は再試行せず、前面に戻ってから試す。
     final class Coordinator: NSObject, LPMBannerAdViewDelegate {
-        weak var banner: LPMBannerAdView?
+        private(set) var banner: LPMBannerAdView?
         private var retryPolicy = AdRetryPolicy()
         private var pendingRetry: DispatchWorkItem?
         private var waitsForForeground = false
@@ -113,6 +115,36 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
             if let foregroundObserver {
                 NotificationCenter.default.removeObserver(foregroundObserver)
             }
+        }
+
+        /// バナーの View がもう画面から外されたか（生成の前に外された場合は作らない）。
+        private var isDismantled = false
+
+        /// バナーを作って入れ物に置き、読み込みを 1 回だけ始める。
+        func attachBanner(to container: UIView) {
+            guard !isDismantled, banner == nil else { return }
+            let view = LPMBannerAdView(adUnitId: AdConfig.bannerUnitID)
+            view.setDelegate(self)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                view.topAnchor.constraint(equalTo: container.topAnchor),
+                view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+            banner = view
+            if let viewController = LevelPlayBannerRepresentable.topViewController() {
+                view.loadAd(with: viewController)
+            }
+        }
+
+        func detachBanner() {
+            isDismantled = true
+            pendingRetry?.cancel()
+            banner?.destroy()
+            banner?.removeFromSuperview()
+            banner = nil
         }
 
         func didLoadAd(with adInfo: LPMAdInfo) {
