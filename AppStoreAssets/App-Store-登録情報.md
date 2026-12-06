@@ -101,3 +101,14 @@ Archive は必ず `main` から作り、そのコミット SHA を記録しま�
   - `claude/yutaroulabs-launch-screen-audit-o0c6v0`（main に新しい版の起動画面がある）
   - `claude/medication-record-app-0n8dka`（AdMob 時代の広告実装。main に入れてはいけない）
   - あわせて、この記録の PR のブランチ（`claude/v1.5-submitted-20261206`）も、マージ後に消してよい
+
+## 1.5 の公開の記録（2026-12-07 追記）
+
+| 項目 | 内容 |
+| --- | --- |
+| 状態 | **配信中**（2026-12-07 06:55 JST、本人の App Store Connect のアプリ一覧で「iOS 1.5」に配信中の印を確認） |
+| 公開日 | 2026-12-06 夜〜2026-12-07 06:55 JST の間。正確な日時は App Store Connect の「App Store › バージョン履歴」で確かめて書き直す |
+| Version | 1.5（Build は上の提出の記録のとおり） |
+| App Store ID | 6799039547 |
+| App Store の URL | https://apps.apple.com/jp/app/id6799039547 |
+| 公式サイト | 反映済み（12/7 6:07 の自動の取り込みで 1.5）。サイトの版は毎朝 6:00 JST の自動の取り込み（yutaroulabs-website の sync-appstore）で直るので、手で直さない |
