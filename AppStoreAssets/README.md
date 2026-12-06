@@ -88,13 +88,13 @@ YutarouLabs のアプリは `yutaroulabs.com` に公開します（仕様書 2-4
 
 このリポジトリの GitHub Pages で公開するのが手軽です。
 
-1. `Store/privacy-policy.md` と `Store/support.md` の末尾にある `<ご連絡先メールアドレスを記入してください>` を実際のアドレスに書き換える
+1. `AppStoreAssets/privacy-policy.md` と `AppStoreAssets/support.md` の末尾にある `<ご連絡先メールアドレスを記入してください>` を実際のアドレスに書き換える
 2. GitHub のリポジトリ → Settings → Pages → Source を `main` ブランチ、フォルダを `/ (root)` に設定
 3. 数分後に次の URL で公開されます
 
 ```
-https://<ユーザー名>.github.io/ketsuatsu/Store/privacy-policy
-https://<ユーザー名>.github.io/ketsuatsu/Store/support
+https://<ユーザー名>.github.io/ketsuatsu/AppStoreAssets/privacy-policy
+https://<ユーザー名>.github.io/ketsuatsu/AppStoreAssets/support
 ```
 
 > リポジトリが Private の場合、GitHub Pages は公開できないプランがあります。その場合はメモ系サービスの公開ページなど、誰でも見られる URL であれば何でも構いません。
@@ -113,7 +113,7 @@ https://<ユーザー名>.github.io/ketsuatsu/Store/support
 
 ## 4. スクリーンショット
 
-`Store/screenshots/` の 6 枚（1290 × 2796）を、iPhone 6.9 インチの枠にアップロードします。
+`AppStoreAssets/screenshots/` の 6 枚（1290 × 2796）を、iPhone 6.9 インチの枠にアップロードします。
 
 ### ★ 実機の画面に差し替える（推奨）
 
@@ -129,15 +129,15 @@ https://<ユーザー名>.github.io/ketsuatsu/Store/support
 
 > **広告が写った画面はアップロードしないでください。** 審査ガイドライン 2.3.10 で、スクリーンショットに第三者の広告を含めることは認められていません。
 
-見出し付きのデザインのまま中身だけ差し替えたい場合は、撮った画像を `Store/raw/01.png` 〜 `06.png` として置き、次を実行してください。
+見出し付きのデザインのまま中身だけ差し替えたい場合は、撮った画像を `AppStoreAssets/raw/01.png` 〜 `06.png` として置き、次を実行してください。
 
 ```sh
 pip3 install playwright pillow
 playwright install chromium
-python3 Store/generate_screenshots.py
+python3 AppStoreAssets/generate_screenshots.py
 ```
 
-`Store/screenshots/` が実機の画面で作り直されます。
+`AppStoreAssets/screenshots/` が実機の画面で作り直されます。
 
 ## 5. ★ 審査用の添付ファイル
 

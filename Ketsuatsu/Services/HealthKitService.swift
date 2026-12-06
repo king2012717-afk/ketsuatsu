@@ -115,10 +115,12 @@ final class HealthKitService {
     }
 
     /// 記録の削除に合わせてヘルスケア側のサンプルも消す。
+    /// 消せなかったときは投げる（呼び出し側が UUID を残して、二重に書き出さないようにするため）。
     func delete(uuidString: String) async throws {
-        guard isAvailable, let uuid = UUID(uuidString: uuidString) else { return }
+        guard isAvailable else { throw HealthKitError.unavailable }
+        guard let uuid = UUID(uuidString: uuidString) else { return }
         let predicate = HKQuery.predicateForObject(with: uuid)
-        _ = try? await store.deleteObjects(of: correlationType, predicate: predicate)
+        _ = try await store.deleteObjects(of: correlationType, predicate: predicate)
     }
 
     // MARK: - 取り込み
@@ -177,3 +179,13 @@ final class HealthKitService {
         }
     }
 }
+
+/// 記録の書き出しと削除で使うヘルスケアの操作。テストで差し替えるために切り出している。
+@MainActor
+protocol HealthKitWriting: AnyObject {
+    var canWrite: Bool { get }
+    func save(systolic: Int, diastolic: Int, pulse: Int?, date: Date) async throws -> String
+    func delete(uuidString: String) async throws
+}
+
+extension HealthKitService: HealthKitWriting {}

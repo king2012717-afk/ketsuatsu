@@ -3,9 +3,9 @@
 
 既定では、実装から起こした画面イメージ（../docs/screens.html 相当の描画）を
 端末フレームに入れて書き出す。実機のスクリーンショットに差し替える場合は、
-`Store/raw/` に 01.png 〜 06.png を置いてから実行すると、そちらを使う。
+`AppStoreAssets/raw/` に 01.png 〜 06.png を置いてから実行すると、そちらを使う。
 
-    python3 Store/generate_screenshots.py
+    python3 AppStoreAssets/generate_screenshots.py
 
 必要なもの:
     pip3 install playwright pillow

@@ -27,6 +27,9 @@ enum BPReadingCombiner {
     ///
     /// ただし、文字認識がラベルつきで 3 つの値をはっきり読み、違う値を出しているときは優先しない
     /// （7 セグメントでない表示の機種。通常どおり読み比べる）。
+    ///
+    /// 優先したうえで文字認識と上下の値が食い違っていたら、確度を確認の注意書きが出る値まで下げる
+    /// （どちらが正しいか分からないので、利用者に確かめてもらう。監査 F5ab3e2f348）。
     static func preferringShapeReading(_ shape: BPParseResult, over others: [BPParseResult]) -> BPParseResult? {
         guard shape.hasBloodPressure, shape.confidence >= shapeTrustThreshold else { return nil }
         let pair = Pair(shape)
@@ -36,9 +39,16 @@ enum BPReadingCombiner {
         if complete.contains(where: { Pair($0) == pair }) {
             result.confidence = min(1.0, result.confidence + 0.05)
             result.explanation += "・複数の読み方で一致しました"
+        } else if complete.contains(where: { Pair($0) != pair }) {
+            result.confidence = min(result.confidence, disagreementConfidence)
+            result.explanation += "・文字の読み取りとは値が違いました"
         }
         return result
     }
+
+    /// 形から読んだ値を優先したが、文字認識と食い違ったときの確度。
+    /// 確認の注意書きを出す値（`PhotoReadingOutcome.highConfidence`＝0.85）より低くする。
+    static let disagreementConfidence = 0.8
 
     /// 形から読んだ結果を優先する確度（上・下・脈拍がそろい、判定に余裕があるときの値）。
     static let shapeTrustThreshold = 0.9

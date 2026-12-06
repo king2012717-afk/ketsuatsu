@@ -16,6 +16,8 @@ struct HistoryView: View {
     @State private var searchText = ""
     @State private var exportedFile: ExportedFile?
     @State private var exportError: String?
+    /// 削除を端末に保存できなかったときに出す知らせ。
+    @State private var deleteFailure: SaveFailureMessage?
     /// 書き出す前に、健康情報を含むことを知らせる（仕様書 2-19）。
     @State private var showsExportNotice = false
 
@@ -99,6 +101,15 @@ struct HistoryView: View {
             Button("OK") { exportError = nil }
         } message: {
             Text(exportError ?? "")
+        }
+        .alert(
+            deleteFailure?.title ?? "",
+            isPresented: Binding(get: { deleteFailure != nil }, set: { if !$0 { deleteFailure = nil } }),
+            presenting: deleteFailure
+        ) { _ in
+            Button("OK") { deleteFailure = nil }
+        } message: { failure in
+            Text(failure.message)
         }
     }
 
@@ -222,7 +233,11 @@ struct HistoryView: View {
     // MARK: - 操作
 
     private func delete(_ record: BPRecord) {
-        Task { await RecordService.delete(record, context: modelContext) }
+        Task {
+            if !(await RecordService.delete(record, context: modelContext)) {
+                deleteFailure = .delete
+            }
+        }
     }
 
     private func exportCSV() {

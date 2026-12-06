@@ -35,6 +35,36 @@ final class BPReadingCombinerTests: XCTestCase {
         XCTAssertEqual(preferred?.pulse, 60)
     }
 
+    /// 形から読んだ値を優先しても、文字認識と食い違ったら確認の注意書きが出る確度に下げる（監査 F5ab3e2f348）。
+    func testDisagreementWithTextLowersConfidenceBelowConfirmationThreshold() {
+        let shape = result(120, 70, 60, confidence: 0.9)
+
+        let preferred = BPReadingCombiner.preferringShapeReading(shape, over: [result(120, 85, 60, confidence: 0.83)])
+
+        XCTAssertEqual(preferred?.diastolic, 70, "値は形から読んだほうのまま")
+        XCTAssertLessThan(preferred?.confidence ?? 1, PhotoReadingOutcome.highConfidence)
+        XCTAssertTrue(preferred?.explanation.contains("値が違いました") == true)
+    }
+
+    /// 文字認識が上下を読めなかったとき（食い違いではない）は、確度を下げない。
+    func testShapeReadingKeepsConfidenceWhenTextHasNoReading() {
+        let shape = result(120, 70, 60, confidence: 0.9)
+
+        let preferred = BPReadingCombiner.preferringShapeReading(shape, over: [result(120, nil, confidence: 0.3), result(nil, nil, confidence: 0)])
+
+        XCTAssertEqual(preferred?.confidence ?? 0, 0.9, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(preferred?.confidence ?? 0, PhotoReadingOutcome.highConfidence)
+    }
+
+    /// 一致する読み方と食い違う読み方の両方があれば、一致を優先して確度を上げる。
+    func testAgreementWinsOverDisagreement() {
+        let shape = result(120, 70, 60, confidence: 0.9)
+
+        let preferred = BPReadingCombiner.preferringShapeReading(shape, over: [result(120, 85, confidence: 0.6), result(120, 70, confidence: 0.6)])
+
+        XCTAssertEqual(preferred?.confidence ?? 0, 0.95, accuracy: 0.001)
+    }
+
     func testShapeReadingGainsConfidenceWhenTextAgrees() {
         let shape = result(120, 70, 60, confidence: 0.9)
         let preferred = BPReadingCombiner.preferringShapeReading(shape, over: [result(120, 70, confidence: 0.6)])

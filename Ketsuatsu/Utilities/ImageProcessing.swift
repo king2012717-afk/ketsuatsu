@@ -1,3 +1,4 @@
+import ImageIO
 import UIKit
 
 /// 画像の縮小まわり。写真をそのまま持つとメモリを圧迫するので、
@@ -9,6 +10,21 @@ enum ImageProcessing {
         let longest = max(image.size.width, image.size.height)
         guard longest > maxDimension else { return image.jpegData(compressionQuality: quality) }
         return resized(image, maxDimension: maxDimension).jpegData(compressionQuality: quality)
+    }
+
+    /// 画像のデータから、全体をデコードせずに長辺 `maxPixelSize` 以下の画像を作る。写真の向き（Exif）も反映する。
+    /// 大きな写真を何枚も扱うとき、原寸で読み込むとメモリが足りなくなるため（仕様書 2-16 と同じ考え方）。
+    static func downsampledImage(from data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else { return nil }
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ] as CFDictionary
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return UIImage(cgImage: image)
     }
 
     /// 一覧に並べるための小さな画像。

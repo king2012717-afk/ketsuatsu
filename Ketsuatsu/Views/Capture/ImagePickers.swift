@@ -4,12 +4,39 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 選んだ 1 枚の写真と、そこから分かった撮影日時。
-struct PickedPhoto: Identifiable {
-    let id = UUID()
+/// 読み込んだ写真と、そこから分かった撮影日時。
+struct LoadedPhoto {
     var image: UIImage
     /// Exif の撮影日時。取れなかった場合は nil。
     var capturedAt: Date?
+}
+
+/// 選んだ 1 枚の写真。画像はまだ読み込まず、`load()` を呼んだときに読み込む。
+///
+/// 写真をまとめて選んだとき、全部を先に読み込むと最大 20 枚ぶんの画像を同時に持つことになり、
+/// メモリが足りなくなる（監査 F967aa42d39）。読み取る直前に 1 枚ずつ読み込み、終わったら手放す。
+struct PickedPhoto: Identifiable {
+    let id = UUID()
+    private let loader: () async -> LoadedPhoto?
+
+    /// 読み込み方を渡す（写真ライブラリ）。
+    init(load: @escaping () async -> LoadedPhoto?) {
+        loader = load
+    }
+
+    /// すでに手元にある画像（カメラで撮った写真）。
+    init(image: UIImage, capturedAt: Date?) {
+        let loaded = LoadedPhoto(image: image, capturedAt: capturedAt)
+        loader = { loaded }
+    }
+
+    /// 画像を読み込む。読み込めなかったときは nil。
+    func load() async -> LoadedPhoto? {
+        await loader()
+    }
+
+    /// 読み取りに使う画像の長辺。`BPImageRecognizer` がこれ以上の大きさを使わないので、読み込む時点で縮める。
+    static let maxPixelSize: CGFloat = 2400
 }
 
 /// カメラで 1 枚撮影する。血圧計の表示を撮る用途なので編集は許可しておく（トリミングで精度が上がる）。
@@ -206,31 +233,23 @@ struct PhotoLibraryPicker: UIViewControllerRepresentable {
         }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            guard !results.isEmpty else {
-                onPick([])
-                return
+            // ここでは画像を読み込まない。読み取る直前に 1 枚ずつ読み込む（PickedPhoto）。
+            let photos = results.map { result in
+                let provider = result.itemProvider
+                return PickedPhoto { await Self.loadPhoto(from: provider) }
             }
-            let providers = results.map(\.itemProvider)
-            let handler = onPick
-
-            Task {
-                var photos: [PickedPhoto] = []
-                for provider in providers {
-                    if let photo = await Self.loadPhoto(from: provider) {
-                        photos.append(photo)
-                    }
-                }
-                await MainActor.run { handler(photos) }
-            }
+            onPick(photos)
         }
 
-        /// まず元データとして読み込み、撮影日時も取り出す。だめなら `UIImage` として読み込む。
-        private static func loadPhoto(from provider: NSItemProvider) async -> PickedPhoto? {
-            if let data = await loadData(from: provider), let image = UIImage(data: data) {
-                return PickedPhoto(image: image, capturedAt: PhotoCaptureDate.extract(from: data))
+        /// まず元データとして読み込み、撮影日時も取り出す。画像は全体をデコードせずに読み取り用の大きさまで縮める。
+        /// だめなら `UIImage` として読み込む。
+        private static func loadPhoto(from provider: NSItemProvider) async -> LoadedPhoto? {
+            if let data = await loadData(from: provider),
+               let image = ImageProcessing.downsampledImage(from: data, maxPixelSize: PickedPhoto.maxPixelSize) {
+                return LoadedPhoto(image: image, capturedAt: PhotoCaptureDate.extract(from: data))
             }
             if let image = await loadImage(from: provider) {
-                return PickedPhoto(image: image, capturedAt: nil)
+                return LoadedPhoto(image: image, capturedAt: nil)
             }
             return nil
         }

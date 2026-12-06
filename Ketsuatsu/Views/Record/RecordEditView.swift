@@ -22,7 +22,8 @@ struct RecordEditView: View {
     @FocusState private var focus: RecordFormSections.Field?
     @State private var showsRecognizedText = false
     @State private var isSaving = false
-    @State private var showsSaveFailure = false
+    /// 端末に保存できなかったときに出す知らせ。OK で画面を閉じる。
+    @State private var saveFailure: SaveFailureMessage?
 
     init(mode: Mode, ocrResult: BPParseResult? = nil, recognizedLines: [String] = []) {
         self.mode = mode
@@ -71,10 +72,14 @@ struct RecordEditView: View {
                 Text("削除すると元に戻せません。")
             }
             // 端末に保存できなかったときは、黙って閉じずに知らせる（仕様書 4-2）。
-            .alert("記録を保存できませんでした", isPresented: $showsSaveFailure) {
+            .alert(
+                saveFailure?.title ?? "",
+                isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } }),
+                presenting: saveFailure
+            ) { _ in
                 Button("OK") { dismiss() }
-            } message: {
-                Text(SaveFailureMessage.single)
+            } message: { failure in
+                Text(failure.message)
             }
         }
         .interactiveDismissDisabled(isSaving)
@@ -160,11 +165,16 @@ struct RecordEditView: View {
                 let result = await RecordService.create(from: draft, reading: ocrResult, context: modelContext, settings: settings)
                 if let result, !result.persisted {
                     isSaving = false
-                    showsSaveFailure = true
+                    saveFailure = .create
                     return
                 }
             case .edit(let record):
-                await RecordService.update(record, with: draft, context: modelContext, settings: settings)
+                let saved = await RecordService.update(record, with: draft, context: modelContext, settings: settings)
+                if !saved {
+                    isSaving = false
+                    saveFailure = .edit
+                    return
+                }
             }
             isSaving = false
             dismiss()
@@ -174,8 +184,11 @@ struct RecordEditView: View {
     private func delete() {
         guard case .edit(let record) = mode else { return }
         Task {
-            await RecordService.delete(record, context: modelContext)
-            dismiss()
+            if await RecordService.delete(record, context: modelContext) {
+                dismiss()
+            } else {
+                saveFailure = .delete
+            }
         }
     }
 }
