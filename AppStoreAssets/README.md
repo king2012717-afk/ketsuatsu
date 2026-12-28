@@ -38,14 +38,14 @@ Team は Yutarou Nagano（`JS7SYSHC3S`）、署名は Automatic に設定済み�
 
 ### 1-4. 広告（Unity LevelPlay）について
 
-画面上部にバナー広告を表示します。初回起動時に同意画面と ATT を表示し、終わってから広告 SDK を起動します（仕様書 1-5）。
+画面上部にバナー広告を表示します。初回起動時に同意画面と ATT を表示し、終わってから広告 SDK を起動します（仕様書 1-5）。ATT が未決定の間は起動せず、前面に戻るたびに ATT からやり直します。
 
 | 項目 | 値 |
 | --- | --- |
 | App Key | `Info.plist` の `LevelPlayAppKey` |
 | バナーの広告ユニット ID | `Info.plist` の `LevelPlayBannerAdUnitID` |
 | SDK | Unity LevelPlay（`LevelPlay-Swift-Package`）＋ Unity Ads アダプタ（Swift Package） |
-| 同意と ATT | `Ketsuatsu/Services/Ads/PrivacyConsentManager.swift`、画面は `Ketsuatsu/Views/Ads/AdConsentView.swift` |
+| 同意と ATT | `Ketsuatsu/Services/Ads/PrivacyConsentManager.swift`（順番は `ConsentFlow.swift`、判断は `ConsentPolicy.swift`）、画面は `Ketsuatsu/Views/Ads/AdConsentView.swift` |
 
 > **⚠️ Debug ビルドでも本番の広告ユニットにリクエストが飛びます。** ビルド構成で広告を出し分けていません（仕様書 1-6）。
 > 動作確認は、LevelPlay 管理画面の **Test devices** に登録した端末でだけ行い、表示された広告には絶対に触れないでください。
@@ -157,7 +157,7 @@ Organizer → Distribute App → App Store Connect → Upload
 共通の項目は仕様書 Part 6 をすべて埋めてください。本アプリで特に確認すること：
 
 - [ ] 作業ブランチを `main` へマージし、Archive 元のコミットを `App-Store-登録情報.md` に記録した（仕様書 2-10・2-17）
-- [ ] CI（`iOS build`）が緑である
+- [ ] 提出するコミットで、手元の Mac の ⌘B・⌘U か Xcode Cloud のどちらかが通った（GitHub の `ios.yml` は動かさない。仕様書 2-14）
 - [ ] Bundle ID が App Store Connect に登録済みの値と一致している（変更はしない）
 - [ ] Build 番号がアップロード済みの値と重複していない
 - [ ] 同意画面で **どちらを選んでも ATT が表示される** ことを実機で確認した（アプリを削除して入れ直して 2 回試す）
