@@ -2,6 +2,43 @@ import Foundation
 import Observation
 import UserNotifications
 
+/// 通知の登録に使う iOS の通知センターの操作。テストで差し替えるために切り出している。
+@MainActor
+protocol ReminderNotificationCenter {
+    func authorizationStatus() async -> UNAuthorizationStatus
+    func requestAuthorization() async throws -> Bool
+    func pendingIdentifiers() async -> [String]
+    func removePending(identifiers: [String])
+    func add(_ request: UNNotificationRequest) async throws
+}
+
+/// 実際の通知センター。
+struct SystemReminderNotificationCenter: ReminderNotificationCenter {
+    nonisolated init() {}
+
+    private var center: UNUserNotificationCenter { .current() }
+
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        await center.notificationSettings().authorizationStatus
+    }
+
+    func requestAuthorization() async throws -> Bool {
+        try await center.requestAuthorization(options: [.alert, .sound, .badge])
+    }
+
+    func pendingIdentifiers() async -> [String] {
+        await center.pendingNotificationRequests().map(\.identifier)
+    }
+
+    func removePending(identifiers: [String]) {
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+    }
+
+    func add(_ request: UNNotificationRequest) async throws {
+        try await center.add(request)
+    }
+}
+
 /// 通知スケジュールの保存と、iOS への通知登録を担当する。
 @MainActor
 @Observable
@@ -15,13 +52,19 @@ final class ReminderStore {
 
     private(set) var schedule: ReminderSchedule
     private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    /// 直前の登録し直しで、iOS に登録できなかった通知の件数。0 でなければ設定画面で知らせる（監査 F589bc8db68）。
+    /// 次に前面へ戻ったとき（`refreshForForeground()`）に、すべて登録し直す。
+    private(set) var failedNotificationCount = 0
 
     private let defaults: UserDefaults
-    private let center: UNUserNotificationCenter
+    private let center: any ReminderNotificationCenter
     /// 通知の登録し直しを 1 つずつ順に行う（並行して走ると、消した時刻の通知が残ることがある）。
     private let synchronizer = LatestOnlyRunner()
 
-    init(defaults: UserDefaults = .standard, center: UNUserNotificationCenter = .current()) {
+    init(
+        defaults: UserDefaults = .standard,
+        center: any ReminderNotificationCenter = SystemReminderNotificationCenter()
+    ) {
         self.defaults = defaults
         self.center = center
         self.schedule = Self.load(from: defaults)
@@ -61,12 +104,12 @@ final class ReminderStore {
     // MARK: - 通知の許可
 
     func refreshAuthorizationStatus() async {
-        authorizationStatus = await center.notificationSettings().authorizationStatus
+        authorizationStatus = await center.authorizationStatus()
     }
 
     @discardableResult
     func requestAuthorization() async -> Bool {
-        let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        let granted = (try? await center.requestAuthorization()) ?? false
         await refreshAuthorizationStatus()
         if granted { await synchronize() }
         return granted
@@ -99,18 +142,30 @@ final class ReminderStore {
     /// いまのスケジュールで、このアプリのリマインダーの通知を消してから登録し直す。
     /// 直接呼ばず、`synchronize()` を通す。
     private func rebuildNotifications() async {
-        let pending = await center.pendingNotificationRequests()
-        let identifiers = pending.map(\.identifier).filter { $0.hasPrefix(Self.notificationPrefix) }
+        let identifiers = await center.pendingIdentifiers().filter { $0.hasPrefix(Self.notificationPrefix) }
         if !identifiers.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: identifiers)
+            center.removePending(identifiers: identifiers)
         }
 
         await refreshAuthorizationStatus()
-        guard isAuthorized else { return }
-
-        for request in Self.makeRequests(for: schedule) {
-            try? await center.add(request)
+        guard isAuthorized else {
+            // 許可が無いことは、別の案内（「通知が許可されていません」）で知らせる。
+            failedNotificationCount = 0
+            return
         }
+
+        var failed = 0
+        for request in Self.makeRequests(for: schedule) {
+            do {
+                try await center.add(request)
+            } catch {
+                failed += 1
+                #if DEBUG
+                print("ReminderStore: 通知を登録できませんでした: \(error)")
+                #endif
+            }
+        }
+        failedNotificationCount = failed
     }
 
     /// スケジュールから通知リクエストを組み立てる（純粋な変換なのでどこからでも呼べる）。
