@@ -16,7 +16,7 @@ struct HistoryView: View {
     @State private var searchText = ""
     @State private var exportedFile: ExportedFile?
     @State private var exportError: String?
-    /// 削除を端末に保存できなかったときに出す知らせ。
+    /// 削除を端末に保存できなかったとき・ヘルスケアの記録を消せなかったときに出す知らせ。
     @State private var deleteFailure: SaveFailureMessage?
     /// 書き出す前に、健康情報を含むことを知らせる（仕様書 2-19）。
     @State private var showsExportNotice = false
@@ -234,9 +234,7 @@ struct HistoryView: View {
 
     private func delete(_ record: BPRecord) {
         Task {
-            if !(await RecordService.delete(record, context: modelContext)) {
-                deleteFailure = .delete
-            }
+            deleteFailure = await RecordService.delete(record, context: modelContext).failureMessage(notSaved: .delete)
         }
     }
 

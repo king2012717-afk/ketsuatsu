@@ -60,7 +60,7 @@ final class RecordServiceTests: XCTestCase {
         XCTAssertEqual(record.systolic, 128)
 
         let deleted = await RecordService.delete(record, context: context)
-        XCTAssertTrue(deleted)
+        XCTAssertEqual(deleted, .deleted)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<BPRecord>()), 0)
     }
 
@@ -74,6 +74,23 @@ final class RecordServiceTests: XCTestCase {
         let result = await RecordService.create(from: draft(128, 82), context: context, settings: AppSettings(defaults: defaults))
 
         XCTAssertEqual(result?.persisted, false)
+        XCTAssertNil(result?.record)
+    }
+
+    /// 保存に失敗したあと、同じ入力でもう一度保存しても、記録は 1 件だけになる（監査 F56a91e8612）。
+    @MainActor
+    func testRetryingCreateAfterFailureStoresOneRecord() async throws {
+        let context = try makeContext()
+        let settings = AppSettings(defaults: defaults)
+        failSaving()
+        await RecordService.create(from: draft(128, 82), context: context, settings: settings)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<BPRecord>()), 0, "保存できなかった記録は残さない")
+
+        RecordService.saveContext = { try $0.save() }
+        let retried = await RecordService.create(from: draft(128, 82), context: context, settings: settings)
+
+        XCTAssertEqual(retried?.persisted, true)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<BPRecord>()), 1)
     }
 
     /// 編集の保存に失敗したら false を返す（画面は黙って閉じず、知らせを出す）。
@@ -88,6 +105,13 @@ final class RecordServiceTests: XCTestCase {
         let updated = await RecordService.update(record, with: draft(128, 82), context: context, settings: AppSettings(defaults: defaults))
 
         XCTAssertFalse(updated)
+        XCTAssertEqual(record.systolic, 130, "記録は変更前に戻す")
+        XCTAssertEqual(record.diastolic, 85)
+
+        RecordService.saveContext = { try $0.save() }
+        let retried = await RecordService.update(record, with: draft(128, 82), context: context, settings: AppSettings(defaults: defaults))
+        XCTAssertTrue(retried, "同じ入力でもう一度保存できる")
+        XCTAssertEqual(record.systolic, 128)
     }
 
     @MainActor
@@ -100,7 +124,8 @@ final class RecordServiceTests: XCTestCase {
 
         let deleted = await RecordService.delete(record, context: context)
 
-        XCTAssertFalse(deleted)
+        XCTAssertEqual(deleted, .notSaved)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<BPRecord>()), 1, "削除を取り消し、記録を残す")
     }
 
     @MainActor
@@ -113,7 +138,7 @@ final class RecordServiceTests: XCTestCase {
 
         let deleted = await RecordService.deleteAll(context: context)
 
-        XCTAssertFalse(deleted)
+        XCTAssertEqual(deleted, .notSaved)
     }
 
     /// 値が足りない下書きは、保存したことにしない。
@@ -140,5 +165,8 @@ final class RecordServiceTests: XCTestCase {
         for failure in [SaveFailureMessage.create, .edit, .delete, .deleteAll, .batch(unsavedCount: 1)] {
             XCTAssertTrue(failure.message.contains("空き容量"), failure.title)
         }
+        XCTAssertNil(RecordService.DeleteOutcome.deleted.failureMessage(notSaved: .delete))
+        XCTAssertEqual(RecordService.DeleteOutcome.notSaved.failureMessage(notSaved: .deleteAll), .deleteAll)
+        XCTAssertEqual(RecordService.DeleteOutcome.healthKitSampleRemains.failureMessage(notSaved: .delete), .healthKitSampleRemains)
     }
 }

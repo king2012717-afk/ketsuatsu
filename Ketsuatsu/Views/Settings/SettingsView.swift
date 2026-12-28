@@ -267,8 +267,15 @@ struct SettingsView: View {
     private func exportPending() async {
         isWorking = true
         defer { isWorking = false }
-        let count = await RecordService.exportPendingToHealthKit(context: modelContext, settings: settings)
-        message = AlertMessage(title: "書き出しが完了しました", body: "\(count) 件をヘルスケアへ送りました。")
+        let summary = await RecordService.exportPendingToHealthKit(context: modelContext, settings: settings)
+        if summary.failed > 0 {
+            message = AlertMessage(
+                title: "書き出せなかった記録があります",
+                body: "\(summary.exported) 件をヘルスケアへ送りました。\(summary.failed) 件は書き出せませんでした。ヘルスケアの書き込みの許可と iPhone の空き容量を確認してから、もう一度書き出してください。"
+            )
+        } else {
+            message = AlertMessage(title: "書き出しが完了しました", body: "\(summary.exported) 件をヘルスケアへ送りました。")
+        }
     }
 
     private func exportCSV() {
@@ -283,10 +290,9 @@ struct SettingsView: View {
     private func deleteAll() {
         Task {
             isWorking = true
-            let saved = await RecordService.deleteAll(context: modelContext)
+            let outcome = await RecordService.deleteAll(context: modelContext)
             isWorking = false
-            if !saved {
-                let failure = SaveFailureMessage.deleteAll
+            if let failure = outcome.failureMessage(notSaved: .deleteAll) {
                 message = AlertMessage(title: failure.title, body: failure.message)
             }
         }

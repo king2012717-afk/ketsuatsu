@@ -13,6 +13,8 @@ struct BatchImportView: View {
     /// 端末に保存できなかった件数（0 でなければ、閉じる前に知らせる）。
     @State private var unsavedCount = 0
     @State private var showsSaveFailure = false
+    /// 写真を読み取る回。読み込めなかった写真をもう一度読み込むときに増やす。
+    @State private var analysisRun = 0
 
     init(photos: [PickedPhoto], defaultArm: MeasurementArm) {
         _model = State(initialValue: BatchImportModel(photos: photos, defaultArm: defaultArm))
@@ -25,6 +27,9 @@ struct BatchImportView: View {
                     progressSection
                 }
                 itemsSection
+                if !model.isAnalyzing && model.loadFailureCount > 0 {
+                    reloadSection
+                }
                 if !model.isAnalyzing && model.failedCount > 0 {
                     hintSection
                 }
@@ -56,13 +61,15 @@ struct BatchImportView: View {
                     model.update(updated, for: item.id)
                 }
             }
-            .task {
+            .task(id: analysisRun) {
                 await model.analyze()
             }
             .interactiveDismissDisabled(model.isSaving)
             // 保存できなかった記録があるときは、黙って閉じずに知らせる（仕様書 4-2）。
+            // 「閉じる」は知らせだけを閉じる。保存できなかった記録は選んだまま、この画面に残る。
             .alert("保存できなかった記録があります", isPresented: $showsSaveFailure) {
-                Button("OK") { dismiss() }
+                Button("もう一度保存") { save(afterAlert: true) }
+                Button("閉じる", role: .cancel) {}
             } message: {
                 Text(SaveFailureMessage.batch(unsavedCount: unsavedCount).message)
             }
@@ -117,7 +124,12 @@ struct BatchImportView: View {
                     thumbnail(for: item)
 
                     VStack(alignment: .leading, spacing: 4) {
-                        if item.isAnalyzed {
+                        if item.isSaved {
+                            valuesLine(for: item)
+                            Label("記録しました", systemImage: "checkmark")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else if item.isAnalyzed {
                             valuesLine(for: item)
                             detailLine(for: item)
                         } else {
@@ -129,7 +141,7 @@ struct BatchImportView: View {
 
                     Spacer(minLength: 0)
 
-                    if item.isAnalyzed {
+                    if item.isAnalyzed && !item.isSaved {
                         Image(systemName: "chevron.right")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
@@ -137,7 +149,7 @@ struct BatchImportView: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(!item.isAnalyzed)
+            .disabled(!item.isAnalyzed || item.isSaved)
         }
     }
 
@@ -154,7 +166,13 @@ struct BatchImportView: View {
                 .fill(Color(.tertiarySystemFill))
                 .frame(width: 48, height: 48)
                 .overlay {
-                    ProgressView().controlSize(.small)
+                    if item.failedToLoad {
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("写真を読み込めませんでした")
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
                 }
         }
     }
@@ -179,7 +197,7 @@ struct BatchImportView: View {
             }
             .monospacedDigit()
         } else {
-            Label("読み取れませんでした", systemImage: "exclamationmark.triangle.fill")
+            Label(item.failedToLoad ? "写真を読み込めませんでした" : "読み取れませんでした", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.categoryHigh)
         }
@@ -199,6 +217,20 @@ struct BatchImportView: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+
+    private var reloadSection: some View {
+        Section {
+            Button {
+                model.prepareToReloadFailedPhotos()
+                analysisRun += 1
+            } label: {
+                Label("読み込めなかった写真をもう一度読み込む", systemImage: "arrow.clockwise")
+            }
+            .disabled(model.isSaving)
+        } footer: {
+            Text("\(model.loadFailureCount) 枚の写真を読み込めませんでした。iCloud にある写真は、通信できる場所で読み込んでください。")
+        }
     }
 
     private var hintSection: some View {
@@ -233,8 +265,11 @@ struct BatchImportView: View {
         .background(.bar)
     }
 
-    private func save() {
+    /// - Parameter afterAlert: 知らせの「もう一度保存」から呼んだか。知らせが閉じる途中で次の知らせを出すと
+    ///   表示されないので、閉じるのを待ってから保存する（仕様書 2-23）。
+    private func save(afterAlert: Bool = false) {
         Task {
+            if afterAlert { try? await Task.sleep(for: SaveFailureMessage.alertDismissalDelay) }
             // 連打の 2 回目以降は nil が返る。何もしない（「保存できなかった」と誤って出さない。監査 F54000b077c）。
             guard let outcome = await model.save(context: modelContext, settings: settings) else { return }
             if outcome.unsaved > 0 {
