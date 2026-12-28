@@ -131,5 +131,5 @@ Archive は必ず `main` から作り、そのコミット SHA を記録しま�
 残っている作業ブランチ（2026-12-28 に中身を確認。監査 F1891d4f907）。
 
 - `claude/review-prompt-20261118`：評価のお願い。同じ機能の新しい版が `main` にある（#3）。消してよい
-- `claude/yutaroulabs-launch-screen-audit-o0c6v0`：共通の起動画面。同じ素材と storyboard が `main` にある。消してよい
+- `claude/yutaroulabs-launch-screen-audit-o0c6v0`：共通の起動画面の最初の版。`main` には、そのあとに直したアイコン画像と storyboard が入っている。消してよい
 - `claude/medication-record-app-0n8dka`：`main` に無いコミットが 2 つあるが、AdMob 時代の広告実装なので入れてはいけない。消してよい
