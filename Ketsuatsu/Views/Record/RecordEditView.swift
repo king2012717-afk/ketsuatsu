@@ -63,7 +63,7 @@ struct RecordEditView: View {
                     Button("キャンセル") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: save)
+                    Button("保存") { save() }
                         .disabled(!draft.isValid || isSaving)
                         .fontWeight(.semibold)
                 }
