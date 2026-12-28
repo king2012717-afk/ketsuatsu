@@ -14,15 +14,15 @@ final class LevelPlayBannerController: ObservableObject {
     static let shared = LevelPlayBannerController()
 
     @Published private(set) var isReady = false
-    private var isStarting = false
+    /// 初期化の返事を待っている状態。返事が無いまま止まらないよう、待つ時間に上限がある（仕様書 1-10）。
+    private var initialization = AdLoadState()
     /// 初期化に失敗したあとの再初期化の間隔と上限（仕様書 1-10）。
     private var initializationRetry = AdInitializationRetry()
 
     private init() {}
 
     func start() {
-        guard !isReady, !isStarting, AdConfig.isConfigured else { return }
-        isStarting = true
+        guard !isReady, AdConfig.isConfigured, let attempt = initialization.begin() else { return }
         #if DEBUG
         // 仕様書 1-6：ビルド構成（Debug／Release）で広告を出し分けない。Debug でも本番の広告ユニットへ
         // 要求が飛ぶので、動作確認は LevelPlay の Test devices に登録した端末でだけ行う。
@@ -36,23 +36,31 @@ final class LevelPlayBannerController: ObservableObject {
         LevelPlay.initWith(request) { [weak self] _, error in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.isStarting = false
                 if let error {
                     #if DEBUG
                     print("[Ads] LevelPlay 初期化失敗: \(error.localizedDescription)")
                     #endif
-                    self.initializationRetry.recordFailure()
+                    if self.initialization.fail() { self.initializationRetry.recordFailure() }
                     return
                 }
+                self.initialization.succeed()
                 self.isReady = true
             }
+        }
+        // 成功も失敗も返らないときは失敗として数え、次に前面へ戻ったときに初期化し直せるようにする。
+        DispatchQueue.main.asyncAfter(deadline: .now() + AdLoadState.timeout) { [weak self] in
+            guard let self, self.initialization.expire(attempt) else { return }
+            #if DEBUG
+            print("[Ads] LevelPlay の初期化の返事が無いため、待つのをやめます")
+            #endif
+            self.initializationRetry.recordFailure()
         }
     }
 
     /// 初期化に失敗していたら、間隔と上限の範囲でもう一度初期化する。アプリが前面に出たときに呼ぶ
     /// （圏外で失敗したまま、アプリを終了するまで広告が出ない状態にしないため）。
     func retryIfInitializationFailed() {
-        guard !isReady, !isStarting, initializationRetry.shouldRetry() else { return }
+        guard !isReady, !initialization.isLoading, initializationRetry.shouldRetry() else { return }
         start()
     }
 }
@@ -97,8 +105,9 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
         private var retryPolicy = AdRetryPolicy()
         private var pendingRetry: DispatchWorkItem?
         private var waitsForForeground = false
-        /// 読み込み中か。同時に読み込むのは 1 件まで（仕様書 1-10）。
-        private var isLoading = false
+        /// 読み込み中か。同時に読み込むのは 1 件まで。SDK の返事を待つ時間に上限がある（仕様書 1-10）。
+        private var loadState = AdLoadState()
+        private var pendingTimeout: DispatchWorkItem?
         private var foregroundObserver: NSObjectProtocol?
 
         override init() {
@@ -114,6 +123,7 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
 
         deinit {
             pendingRetry?.cancel()
+            pendingTimeout?.cancel()
             if let foregroundObserver {
                 NotificationCenter.default.removeObserver(foregroundObserver)
             }
@@ -140,19 +150,35 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
         }
 
         private func load() {
-            guard !isLoading, let banner else { return }
+            guard !loadState.isLoading, let banner else { return }
             guard let viewController = LevelPlayBannerRepresentable.topViewController() else {
                 // 画面がまだ取れないときは、読み込みの失敗と同じように間隔をあけて試す。
                 scheduleRetry()
                 return
             }
-            isLoading = true
+            guard let attempt = loadState.begin() else { return }
+            scheduleTimeout(for: attempt)
             banner.loadAd(with: viewController)
+        }
+
+        /// SDK が成功も失敗も返さないときは、読み込みの失敗と同じように扱う。
+        private func scheduleTimeout(for attempt: Int) {
+            pendingTimeout?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.loadState.expire(attempt) else { return }
+                #if DEBUG
+                print("[Ads] バナーの読み込みの返事が無いため、待つのをやめます")
+                #endif
+                self.scheduleRetry()
+            }
+            pendingTimeout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + AdLoadState.timeout, execute: work)
         }
 
         func detachBanner() {
             isDismantled = true
             pendingRetry?.cancel()
+            pendingTimeout?.cancel()
             banner?.destroy()
             banner?.removeFromSuperview()
             banner = nil
@@ -160,8 +186,13 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
 
         func didLoadAd(with adInfo: LPMAdInfo) {
             DispatchQueue.main.async { [weak self] in
-                self?.isLoading = false
-                self?.retryPolicy.reset()
+                guard let self else { return }
+                self.loadState.succeed()
+                self.pendingTimeout?.cancel()
+                // 時間切れのあとに遅れて成功したときは、予約した再試行を取りやめる。
+                self.pendingRetry?.cancel()
+                self.waitsForForeground = false
+                self.retryPolicy.reset()
             }
         }
 
@@ -170,8 +201,9 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
             print("[Ads] バナー読み込み失敗: \(error.localizedDescription)")
             #endif
             DispatchQueue.main.async { [weak self] in
-                self?.isLoading = false
-                self?.scheduleRetry()
+                guard let self, self.loadState.fail() else { return }
+                self.pendingTimeout?.cancel()
+                self.scheduleRetry()
             }
         }
 
@@ -203,6 +235,7 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
             waitsForForeground = false
             reload()
         }
+
         func didClickAd(with adInfo: LPMAdInfo) {}
         func didDisplayAd(with adInfo: LPMAdInfo) {}
         func didFailToDisplayAd(with adInfo: LPMAdInfo, error: Error) {}
