@@ -131,7 +131,7 @@ struct YutarouLabsRecommendedApps: View {
                 }
             }
             .frame(width: 52, height: 52)
-            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.appIconCornerRadius, style: .continuous))
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(app.name)
@@ -156,7 +156,7 @@ struct YutarouLabsRecommendedApps: View {
 
     private var iconPlaceholder: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.appIconCornerRadius, style: .continuous)
                 .fill(.secondary.opacity(0.15))
             Image(systemName: "square.grid.2x2.fill")
                 .font(.title3)

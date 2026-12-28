@@ -39,9 +39,16 @@ enum AnalyticsService {
         #endif
     }
 
-    static func log(_ name: String, parameters: [String: Any] = [:]) {
+    /// イベントを Firebase へ送る処理。テストで、送るイベント名とパラメータを確かめるために差し替えられる（仕様書 4-9）。
+    static var send: (String, [String: Any]) -> Void = sendToFirebase
+
+    static func sendToFirebase(_ name: String, parameters: [String: Any]) {
         guard FirebaseApp.app() != nil else { return }
         Analytics.logEvent(name, parameters: parameters)
+    }
+
+    static func log(_ name: String, parameters: [String: Any] = [:]) {
+        send(name, parameters)
     }
 
     static func setUserProperty(_ value: String, forName name: String) {

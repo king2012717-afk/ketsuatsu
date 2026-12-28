@@ -97,6 +97,8 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
         private var retryPolicy = AdRetryPolicy()
         private var pendingRetry: DispatchWorkItem?
         private var waitsForForeground = false
+        /// 読み込み中か。同時に読み込むのは 1 件まで（仕様書 1-10）。
+        private var isLoading = false
         private var foregroundObserver: NSObjectProtocol?
 
         override init() {
@@ -134,9 +136,18 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
                 view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             ])
             banner = view
-            if let viewController = LevelPlayBannerRepresentable.topViewController() {
-                view.loadAd(with: viewController)
+            load()
+        }
+
+        private func load() {
+            guard !isLoading, let banner else { return }
+            guard let viewController = LevelPlayBannerRepresentable.topViewController() else {
+                // 画面がまだ取れないときは、読み込みの失敗と同じように間隔をあけて試す。
+                scheduleRetry()
+                return
             }
+            isLoading = true
+            banner.loadAd(with: viewController)
         }
 
         func detachBanner() {
@@ -149,6 +160,7 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
 
         func didLoadAd(with adInfo: LPMAdInfo) {
             DispatchQueue.main.async { [weak self] in
+                self?.isLoading = false
                 self?.retryPolicy.reset()
             }
         }
@@ -158,6 +170,7 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
             print("[Ads] バナー読み込み失敗: \(error.localizedDescription)")
             #endif
             DispatchQueue.main.async { [weak self] in
+                self?.isLoading = false
                 self?.scheduleRetry()
             }
         }
@@ -182,10 +195,7 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
                 waitsForForeground = true
                 return
             }
-            guard let banner,
-                  let viewController = LevelPlayBannerRepresentable.topViewController()
-            else { return }
-            banner.loadAd(with: viewController)
+            load()
         }
 
         private func retryIfWaitingForForeground() {

@@ -57,6 +57,8 @@ enum Theme {
     static let cornerRadius: CGFloat = cardCornerRadius
     /// 一覧のサムネイル
     static let thumbnailCornerRadius: CGFloat = 8
+    /// 「おすすめ」に並べるほかのアプリのアイコン
+    static let appIconCornerRadius: CGFloat = 11
     /// 記録に添付した写真
     static let photoCornerRadius: CGFloat = 10
     /// 「写真から記録」で下から出る選択パネル

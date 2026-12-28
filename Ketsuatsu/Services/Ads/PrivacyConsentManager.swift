@@ -5,7 +5,7 @@ import Observation
 
 /// 広告の同意と ATT（トラッキングの確認）を管理し、終わってから広告 SDK を起動する（仕様書 1-5）。
 ///
-/// 順序は「同意画面での選択 → LevelPlay のプライバシー設定 → ATT → SDK 初期化」。
+/// 順序は「同意画面での選択 → LevelPlay のプライバシー設定 → ATT → SDK 初期化」。判断は `ConsentPolicy` が行う。
 /// - ATT は同意画面でどちらを選んでも、未決定なら必ず 1 回出す（2026-09-22 美術館の審査差し戻しの再発防止）。
 ///   パーソナライズするかどうかは LevelPlay 側の同意設定で決まるので、
 ///   「興味に合わせない」を選んだ人が ATT で許可しても、広告はパーソナライズされない。
@@ -16,12 +16,7 @@ import Observation
 @Observable
 final class PrivacyConsentManager {
 
-    enum Choice: String, Sendable {
-        /// 興味に合わせた広告を表示する
-        case personalized
-        /// 興味に合わせない広告にする
-        case nonPersonalized
-    }
+    typealias Choice = ConsentPolicy.Choice
 
     static let shared = PrivacyConsentManager()
 
@@ -40,11 +35,11 @@ final class PrivacyConsentManager {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.choice = defaults.string(forKey: Self.choiceKey).flatMap(Choice.init(rawValue:))
+        self.choice = ConsentPolicy.storedChoice(defaults.string(forKey: Self.choiceKey))
     }
 
     /// 同意画面を出す必要があるか。
-    var needsConsent: Bool { choice == nil }
+    var needsConsent: Bool { ConsentPolicy.needsConsentScreen(choice: choice) }
 
     /// 同意画面で選んだとき。ATT は同意画面を閉じる前に出す（画面の切り替え中だと表示されないことがあるため）。
     func select(_ choice: Choice) async {
@@ -53,12 +48,7 @@ final class PrivacyConsentManager {
         defer { isProcessing = false }
 
         await leaveSwiftUIUpdate()
-        applyPrivacySettings(for: choice, beforeInitialization: true)
-        await requestTrackingIfNeeded()
-
-        self.choice = choice
-        defaults.set(choice.rawValue, forKey: Self.choiceKey)
-        startAds()
+        await proceed(with: choice)
     }
 
     /// アプリが前面に出たときに呼ぶ。同意済みなら、ATT（未決定のときだけ）→ SDK 初期化へ進む。
@@ -74,9 +64,7 @@ final class PrivacyConsentManager {
         isProcessing = true
         defer { isProcessing = false }
 
-        applyPrivacySettings(for: choice, beforeInitialization: true)
-        await requestTrackingIfNeeded()
-        startAds()
+        await proceed(with: choice)
     }
 
     /// 設定画面で選び直したとき。SDK の起動後でも反映できる GDPR／CCPA の設定だけを更新する。
@@ -94,19 +82,36 @@ final class PrivacyConsentManager {
 
     // MARK: - 内部
 
+    private func proceed(with choice: Choice) async {
+        let steps = ConsentPolicy.steps(
+            after: choice,
+            isTrackingUndetermined: ATTrackingManager.trackingAuthorizationStatus == .notDetermined
+        )
+        for step in steps {
+            switch step {
+            case .applyPrivacySettings:
+                applyPrivacySettings(for: choice, beforeInitialization: true)
+            case .requestTracking:
+                _ = await ATTrackingManager.requestTrackingAuthorization()
+            case .startAds:
+                // 選んだ内容は ATT のあとに保存する（保存すると同意画面が閉じるため）。
+                if self.choice == nil {
+                    self.choice = choice
+                    defaults.set(choice.rawValue, forKey: Self.choiceKey)
+                }
+                startAds()
+            }
+        }
+    }
+
     private func applyPrivacySettings(for choice: Choice, beforeInitialization: Bool) {
         if beforeInitialization {
             // 子ども向けのアプリではない。COPPA の設定は SDK の初期化前にしか効かない。
             LPMPrivacySettings.setCOPPA(false)
         }
-        LPMPrivacySettings.setGDPRConsent(choice == .personalized)
+        LPMPrivacySettings.setGDPRConsent(choice.gdprConsent)
         // 「興味に合わせない」を選んだ人は、個人情報の販売・共有を拒否したものとして扱う。
-        LPMPrivacySettings.setCCPA(choice != .personalized)
-    }
-
-    private func requestTrackingIfNeeded() async {
-        guard ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { return }
-        _ = await ATTrackingManager.requestTrackingAuthorization()
+        LPMPrivacySettings.setCCPA(choice.ccpaOptOut)
     }
 
     private func startAds() {
