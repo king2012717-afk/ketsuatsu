@@ -33,6 +33,14 @@ struct SettingsView: View {
 
         NavigationStack {
             Form {
+                // 使い方の入口は、設定のいちばん上に置く（仕様書 2-25）。
+                Section {
+                    Link(destination: YutarouAppsConfig.supportURL) {
+                        Label("使い方・よくある質問", systemImage: "questionmark.circle")
+                    }
+                    .accessibilityHint("公式サイトをブラウザで開きます")
+                }
+
                 Section {
                     Picker("判定の基準", selection: $settings.standard) {
                         ForEach(BPStandard.allCases) { standard in
