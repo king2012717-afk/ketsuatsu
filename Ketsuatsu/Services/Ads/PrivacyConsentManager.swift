@@ -2,14 +2,17 @@ import AppTrackingTransparency
 import Foundation
 import IronSource
 import Observation
+import UIKit
 
 /// 広告の同意と ATT（トラッキングの確認）を管理し、終わってから広告 SDK を起動する（仕様書 1-5）。
 ///
 /// 順序は「同意画面での選択 → LevelPlay のプライバシー設定 → ATT → SDK 初期化」。判断は `ConsentPolicy` が行う。
-/// - ATT は同意画面でどちらを選んでも、未決定なら必ず 1 回出す（2026-09-22 美術館の審査差し戻しの再発防止）。
+/// - ATT は同意画面でどちらを選んでも、未決定なら必ず出す（2026-09-22 美術館の審査差し戻しの再発防止）。
 ///   パーソナライズするかどうかは LevelPlay 側の同意設定で決まるので、
 ///   「興味に合わせない」を選んだ人が ATT で許可しても、広告はパーソナライズされない。
-/// - 選択が済むまで広告 SDK を起動せず、バナーも作らない。
+/// - ATT は前面にいるときに要求する。未決定のまま戻ったら 1 回だけ出し直し、それでも未決定なら広告 SDK を起動せず、
+///   次に前面へ戻ったときに ATT からやり直す。その間もアプリの機能はすべて使える。
+/// - 選択と ATT が済むまで広告 SDK を起動せず、バナーも作らない。
 /// - SDK を呼ぶ入口（同意画面で選んだとき・前面に戻ったとき・設定で選び直したとき）では、どれも最初に
 ///   `leaveSwiftUIUpdate()` で SwiftUI の更新処理から抜けてから SDK を呼ぶ（仕様書 1-13）。
 @MainActor
@@ -52,6 +55,7 @@ final class PrivacyConsentManager {
     }
 
     /// アプリが前面に出たときに呼ぶ。同意済みなら、ATT（未決定のときだけ）→ SDK 初期化へ進む。
+    /// 前回 ATT が未決定のまま止まっていたときも、ここから ATT をやり直す。
     func resumeIfConsented() async {
         // 前面に戻ったとき（起動直後を含む）は、SwiftUI の画面更新の途中で呼ばれる。先に抜けてから SDK を呼ぶ。
         await leaveSwiftUIUpdate()
@@ -83,25 +87,35 @@ final class PrivacyConsentManager {
     // MARK: - 内部
 
     private func proceed(with choice: Choice) async {
-        let steps = ConsentPolicy.steps(
-            after: choice,
-            isTrackingUndetermined: ATTrackingManager.trackingAuthorizationStatus == .notDetermined
-        )
-        for step in steps {
-            switch step {
-            case .applyPrivacySettings:
-                applyPrivacySettings(for: choice, beforeInitialization: true)
-            case .requestTracking:
-                _ = await ATTrackingManager.requestTrackingAuthorization()
-            case .startAds:
-                // 選んだ内容は ATT のあとに保存する（保存すると同意画面が閉じるため）。
-                if self.choice == nil {
-                    self.choice = choice
-                    defaults.set(choice.rawValue, forKey: Self.choiceKey)
-                }
-                startAds()
+        await ConsentFlow(
+            applyPrivacySettings: { self.applyPrivacySettings(for: choice, beforeInitialization: true) },
+            isTrackingUndetermined: { ATTrackingManager.trackingAuthorizationStatus == .notDetermined },
+            isAppActive: { UIApplication.shared.applicationState == .active },
+            waitUntilActive: Self.waitUntilActive,
+            requestTracking: { _ = await ATTrackingManager.requestTrackingAuthorization() },
+            pauseBeforeRetry: { try? await Task.sleep(for: .seconds(1)) },
+            saveChoice: { self.saveIfNeeded(choice) },
+            startAds: { self.startAds() }
+        ).run()
+    }
+
+    /// アプリが前面に戻るまで待つ。
+    private static func waitUntilActive() async {
+        while UIApplication.shared.applicationState != .active {
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+            } catch {
+                return
             }
         }
+    }
+
+    /// 同意画面で選んだ内容を保存する。ATT のあとに呼ぶ（保存すると同意画面が閉じるため）。
+    /// 選択済みで再開したときは、待っている間に設定で選び直された内容を上書きしない。
+    private func saveIfNeeded(_ choice: Choice) {
+        guard self.choice == nil else { return }
+        self.choice = choice
+        defaults.set(choice.rawValue, forKey: Self.choiceKey)
     }
 
     private func applyPrivacySettings(for choice: Choice, beforeInitialization: Bool) {

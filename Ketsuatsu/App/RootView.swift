@@ -28,6 +28,7 @@ struct RootView: View {
         }
         // 同意済みなら、画面が前面に出てから ATT（未決定のときだけ）→ 広告 SDK の起動へ進む。
         // ATT はアプリが前面にいないと表示されないため、起動直後ではなくここで行う。
+        // ATT が未決定のまま止まっていたときも、前面に戻るたびにここからやり直す。
         .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active else { return }
             Task { await consent.resumeIfConsented() }
