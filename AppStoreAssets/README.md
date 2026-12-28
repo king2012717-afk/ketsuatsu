@@ -76,24 +76,23 @@ File → Packages → Resolve Package Versions を実行してください。
 3. **ビルドとテスト**: ⌘B でビルド、⌘U でテスト（`EntryMilestoneTrackerTests` を含む）。LevelPlay と一緒にリンクして警告・エラーが出ないことを確認する。
 4. **DebugView**: `FIREBASE_ANALYTICS.md` の確認表どおりにイベントが出ることを確認する。
 5. **App のプライバシー**: `store-listing.md` の表に合わせて「おおよその位置情報（アナリティクス）」を追加し、Firebase の案内と照合する。
-6. **プライバシーポリシー**: 更新した `privacy-policy.md`（6. アクセス解析について）を公開ページに反映する。
+6. **プライバシーポリシー**: 更新した `docs/PRIVACY_POLICY.md`（6. アクセス解析について）を公開ページに反映する。
 
 ## 2. ★ プライバシーポリシーとサポートページの公開
 
 App Store Connect では **プライバシーポリシー URL とサポート URL が必須**です。HealthKit を使うアプリは特にプライバシーポリシーが厳しく見られます。
 
-YutarouLabs のアプリは `yutaroulabs.com` に公開します（仕様書 2-4）。サポートは `https://yutaroulabs.com/support/ketsuatsu/`、プライバシーポリシーも `yutaroulabs.com` 配下です。原本はこのフォルダの `privacy-policy.md` と `support.md` です。
+YutarouLabs のアプリは `yutaroulabs.com` に公開します（仕様書 2-4）。サポートは `https://yutaroulabs.com/support/ketsuatsu-record/`、プライバシーポリシーは `https://yutaroulabs.com/privacy/ketsuatsu-record/` です。原本は `docs/PRIVACY_POLICY.md` と、このフォルダの `support.md` です。
 
 以下の GitHub Pages の手順は、`yutaroulabs.com` で公開できないときの予備です。
 
 このリポジトリの GitHub Pages で公開するのが手軽です。
 
-1. `AppStoreAssets/privacy-policy.md` と `AppStoreAssets/support.md` の末尾にある `<ご連絡先メールアドレスを記入してください>` を実際のアドレスに書き換える
-2. GitHub のリポジトリ → Settings → Pages → Source を `main` ブランチ、フォルダを `/ (root)` に設定
-3. 数分後に次の URL で公開されます
+1. GitHub のリポジトリ → Settings → Pages → Source を `main` ブランチ、フォルダを `/ (root)` に設定
+2. 数分後に次の URL で公開されます
 
 ```
-https://<ユーザー名>.github.io/ketsuatsu/AppStoreAssets/privacy-policy
+https://<ユーザー名>.github.io/ketsuatsu/docs/PRIVACY_POLICY
 https://<ユーザー名>.github.io/ketsuatsu/AppStoreAssets/support
 ```
 
