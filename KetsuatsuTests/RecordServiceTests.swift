@@ -20,6 +20,7 @@ final class RecordServiceTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
         MainActor.assumeIsolated {
             RecordService.saveContext = { try $0.save() }
+            RecordService.requestReview = { ReviewPrompter.requestIfAppropriate(completedEntries: $0) }
         }
         super.tearDown()
     }
@@ -43,6 +44,33 @@ final class RecordServiceTests: XCTestCase {
     @MainActor
     private func failSaving() {
         RecordService.saveContext = { _ in throw SaveFailure() }
+    }
+
+    // MARK: - 評価のお願い（仕様書 2-20）
+
+    /// まとめて記録で一部でも保存できなかったら、評価のお願いの判定をしない。すべて保存できたら 1 回だけ判定する。
+    @MainActor
+    func testReviewIsNotRequestedAfterPartialFailure() async throws {
+        let context = try makeContext()
+        let settings = AppSettings(defaults: defaults)
+        var requests = 0
+        RecordService.requestReview = { _ in requests += 1 }
+        var remaining = 1
+        RecordService.saveContext = { context in
+            guard remaining > 0 else { throw SaveFailure() }
+            remaining -= 1
+            try context.save()
+        }
+        let entries: [(draft: BPDraft, reading: BPParseResult?)] = [(draft(120, 80), nil), (draft(121, 80), nil)]
+
+        let partial = await RecordService.createBatch(from: entries, context: context, settings: settings)
+        XCTAssertEqual(partial, [true, false])
+        XCTAssertEqual(requests, 0)
+
+        RecordService.saveContext = { try $0.save() }
+        let all = await RecordService.createBatch(from: entries, context: context, settings: settings)
+        XCTAssertEqual(all, [true, true])
+        XCTAssertEqual(requests, 1)
     }
 
     // MARK: - 保存できたとき

@@ -45,6 +45,9 @@ enum RecordService {
     /// 変更を端末に保存する処理。テストで保存の失敗を再現するために差し替えられる。
     static var saveContext: (ModelContext) throws -> Void = { try $0.save() }
 
+    /// 評価のお願いを出してよいか判定する処理（引数は保存に成功した通算件数）。テストで差し替えられる。
+    static var requestReview: @MainActor (Int) -> Void = { ReviewPrompter.requestIfAppropriate(completedEntries: $0) }
+
     /// 変更を端末に保存し、保存できたかを返す。失敗を握りつぶさず、呼び出し側で利用者に伝える（仕様書 4-2）。
     private static func persist(_ context: ModelContext) -> Bool {
         do {
@@ -101,7 +104,12 @@ enum RecordService {
         }
         let persistedCount = persisted.filter { $0 }.count
         if persistedCount > 0 {
-            logEntryCompleted(method: .photoBatch, persistedCount: persistedCount)
+            // 一部を保存できなかったときは、その知らせの直後に評価をお願いしない（仕様書 2-20）。
+            logEntryCompleted(
+                method: .photoBatch,
+                persistedCount: persistedCount,
+                asksForReview: persistedCount == entries.count
+            )
         }
         return persisted
     }
@@ -174,14 +182,20 @@ enum RecordService {
 
     /// 保存に成功した記録について、完了イベントと 3 件目の到達イベントを送る。
     /// 送るのは記録方法と件数だけで、血圧値・脈拍・メモなどの内容は含めない。
-    private static func logEntryCompleted(method: AppAnalytics.EntryMethod, persistedCount: Int) {
+    private static func logEntryCompleted(
+        method: AppAnalytics.EntryMethod,
+        persistedCount: Int,
+        asksForReview: Bool = true
+    ) {
         AppAnalytics.entryCompleted(method, recordCount: persistedCount)
         let tracker = EntryMilestoneTracker()
         if tracker.addCompletedEntries(persistedCount) {
             AppAnalytics.thirdEntryCompleted()
         }
         // 記録が 5 件たまった後で、iOS 標準の評価画面をお願いする（ReviewPromptPolicy の条件つき）。
-        ReviewPrompter.requestIfAppropriate(completedEntries: tracker.completedEntries)
+        if asksForReview {
+            requestReview(tracker.completedEntries)
+        }
     }
 
     /// 記録を書き換えて保存する。
