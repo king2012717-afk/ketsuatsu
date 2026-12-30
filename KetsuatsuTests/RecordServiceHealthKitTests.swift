@@ -382,6 +382,27 @@ final class RecordServiceHealthKitTests: XCTestCase {
         XCTAssertEqual(fake.deleted, ["sample-2"])
     }
 
+    /// 新しい記録を書き出している最中に消されても、消えた記録に触らず、書いたサンプルも消す。
+    @MainActor
+    func testBatchSurvivesRecordDeletedWhileExporting() async throws {
+        let (container, fake, settings) = try setUpService()
+        let context = ModelContext(container)
+        fake.duringSave = { count in
+            guard count == 1 else { return }
+            _ = await RecordService.deleteAll(context: context)
+        }
+
+        let persisted = await RecordService.createBatch(
+            from: [(draft: draft(130, 85), reading: nil), (draft: draft(128, 82), reading: nil)],
+            context: context,
+            settings: settings
+        )
+
+        XCTAssertEqual(persisted, [true, true])
+        XCTAssertEqual(fake.deleted, ["sample-1"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BPRecord>()).map(\.systolic), [128])
+    }
+
     /// 測定日時の古い順に 3 件入れる（書き出しもこの順になる）。
     @MainActor
     private func insertThreeRecords(into context: ModelContext) throws -> [BPRecord] {

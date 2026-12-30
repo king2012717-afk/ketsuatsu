@@ -76,9 +76,9 @@ enum RecordService {
         settings: AppSettings
     ) async -> (record: BPRecord?, persisted: Bool)? {
         guard let result = await insert(draft, context: context, settings: settings) else { return nil }
-        if let record = result.record {
+        if result.persisted {
             if draft.source == .photo {
-                logPhotoReadingSaved(record, reading: reading, method: .photo)
+                logPhotoReadingSaved(draft, reading: reading, method: .photo)
             }
             logEntryCompleted(method: draft.source == .photo ? .photo : .manual, persistedCount: 1)
         }
@@ -96,10 +96,10 @@ enum RecordService {
     ) async -> [Bool] {
         var persisted: [Bool] = []
         for entry in entries {
-            let record = await insert(entry.draft, context: context, settings: settings)?.record
-            persisted.append(record != nil)
-            if let record {
-                logPhotoReadingSaved(record, reading: entry.reading, method: .photoBatch)
+            let isPersisted = await insert(entry.draft, context: context, settings: settings)?.persisted ?? false
+            persisted.append(isPersisted)
+            if isPersisted {
+                logPhotoReadingSaved(entry.draft, reading: entry.reading, method: .photoBatch)
             }
         }
         let persistedCount = persisted.filter { $0 }.count
@@ -170,12 +170,14 @@ enum RecordService {
 
     /// 写真から読み取った記録について、読み取りが保存された値と合っていたかを送る。
     /// 送るのは区分だけで、値は含めない（`PhotoReadingOutcome`）。
-    private static func logPhotoReadingSaved(_ record: BPRecord, reading: BPParseResult?, method: AppAnalytics.EntryMethod) {
+    /// 書き出しを待っている間に記録が消されていることがあるので、記録ではなく、保存した下書きの値と比べる（監査 Fa6f7336076）。
+    private static func logPhotoReadingSaved(_ draft: BPDraft, reading: BPParseResult?, method: AppAnalytics.EntryMethod) {
+        guard let systolic = draft.systolic, let diastolic = draft.diastolic else { return }
         let outcome = PhotoReadingOutcome(
             result: reading,
-            systolic: record.systolic,
-            diastolic: record.diastolic,
-            pulse: record.pulse
+            systolic: systolic,
+            diastolic: diastolic,
+            pulse: draft.pulse
         )
         AppAnalytics.photoReadingSaved(outcome, method: method)
     }
