@@ -22,23 +22,45 @@ protocol ManualLanguageModel {
     func answer(instructions: String, prompt: String) async throws -> ManualRawAnswer
 }
 
+/// 質問への返事。何も出せないときは nil（「見つかりませんでした」にする）
+enum ManualReply: Equatable {
+    case answered(ManualAnswer)
+    /// 答えは作れなかったが、近い説明がある（1〜3件）。AI が書いた文は入れない
+    case nearby([ManualFeed.Section])
+}
+
 /// マニュアルへの質問の2段階の流れ（仕様書 2-25）
 enum ManualAnswerer {
-    /// - Returns: 答え。マニュアルから答えられないときは nil
+    /// - Returns: 返事。答えも近い説明も無いときは nil
     static func answer(question input: String, sections: [ManualFeed.Section],
-                       model: some ManualLanguageModel) async throws -> ManualAnswer? {
+                       model: some ManualLanguageModel) async throws -> ManualReply? {
         guard let question = ManualAnswerPolicy.question(from: input) else { return nil }
         let ids = try await model.selectSectionIDs(
-            instructions: ManualAnswerPolicy.selectionInstructions,
+            instructions: ManualAnswerPolicy.selectionInstructions + "\n" + ManualAnswerPolicy.selectionRules,
             prompt: ManualAnswerPolicy.selectionPrompt(question: question, sections: sections))
-        let candidates = ManualAnswerPolicy.existingSections(ids: ids, in: sections)
+        let selected = ManualAnswerPolicy.existingSections(ids: ids, in: sections)
+        let found = ManualSearch.search(question, in: sections)
+        let candidates = ManualAnswerPolicy.candidates(selected: selected, found: found, question: question, in: sections)
         guard !candidates.isEmpty else { return nil }
         try Task.checkCancellation()
 
-        let raw = try await model.answer(
-            instructions: ManualAnswerPolicy.answerInstructions,
-            prompt: ManualAnswerPolicy.answerPrompt(question: question, sections: candidates))
-        return ManualAnswerPolicy.answer(from: raw, candidates: candidates)
+        let instructions = ManualAnswerPolicy.answerInstructions + "\n" + ManualAnswerPolicy.answerRules
+        let prompt = ManualAnswerPolicy.answerPrompt(question: question, sections: candidates)
+        let first = ManualAnswerPolicy.verdict(on: try await model.answer(instructions: instructions, prompt: prompt),
+                                               candidates: candidates)
+        if case .accepted(let answer) = first { return .answered(answer) }
+        // AI が答えられないと言い、「言葉で探す」でも見つからない：使い方の質問ではない
+        if first == .declined, found.isEmpty { return nil }
+        try Task.checkCancellation()
+
+        // 作り直しは1回だけ。確かめる基準は変えない
+        let second = ManualAnswerPolicy.verdict(
+            on: try await model.answer(instructions: instructions, prompt: prompt + "\n\n" + ManualAnswerPolicy.retryNote(for: first)),
+            candidates: candidates)
+        if case .accepted(let answer) = second { return .answered(answer) }
+
+        let nearby = ManualAnswerPolicy.merged([found, first.sources, second.sources])
+        return nearby.isEmpty ? nil : .nearby(nearby)
     }
 }
 
@@ -208,6 +230,133 @@ enum ManualAnswerPolicy {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
             Range(match.range(at: 1), in: text).map { String(text[$0]) }
+        }
+    }
+
+    // MARK: - 取りこぼしを減らす（2026-12-31。確かめる基準は変えない）
+
+    static let selectionRules = """
+        質問と言葉が違っていても、意味が近い節を選んでください。
+        """
+
+    static let answerRules = """
+        手順は、最初に開く画面から、説明に書かれた順番のまま、途中を省かずに書いてください。
+        質問と言葉が違っていても、同じ意味のことが説明にあれば答えてください。
+        「できない」「その機能はない」と説明にあるときは、そのことを答えてください。
+        id は、答えの文には書かないでください。
+        """
+
+    /// 作り直すときに足す文
+    static func retryNote(for verdict: Verdict) -> String {
+        if case .declined = verdict {
+            return "注意: 説明をもう一度よく読んでください。質問の答えになる文があれば、その文の言葉で答えてください。"
+                + "本当に無ければ、答えられないとしてください。"
+        }
+        return "注意: 前の答えは、説明に無い言葉が混ざっていたため使えませんでした。説明の文の言葉を、できるだけそのまま使って答えてください。"
+    }
+
+    /// 2段階目に渡す節。AI が選んだ節と「言葉で探す」で見つかった節を、交互に最大3件。
+    /// どちらも無いときだけ、質問の漢字・カタカナの言葉が入っている節を使う
+    static func candidates(selected: [ManualFeed.Section], found: [ManualFeed.Section], question: String,
+                           in sections: [ManualFeed.Section]) -> [ManualFeed.Section] {
+        let both = (0..<maximumSections).flatMap { index in
+            [selected, found].compactMap { $0.indices.contains(index) ? $0[index] : nil }
+        }
+        return both.isEmpty ? relatedSections(to: question, in: sections) : merged([both])
+    }
+
+    /// 重なりを除いて、前から最大3件
+    static func merged(_ groups: [[ManualFeed.Section]]) -> [ManualFeed.Section] {
+        var result: [ManualFeed.Section] = []
+        for section in groups.joined() where result.count < maximumSections && !result.contains(where: { $0.id == section.id }) {
+            result.append(section)
+        }
+        return result
+    }
+
+    /// 質問の漢字・カタカナの言葉を、文字数で7割以上含む節。質問と長く重なる順に最大3件。
+    /// 言い方が離れた質問（「模試は何問？」など）を AI に見せるためだけに使い、近い説明としては画面に出さない
+    static func relatedSections(to question: String, in sections: [ManualFeed.Section]) -> [ManualFeed.Section] {
+        let words = Set(matchedWords(in: question).filter { !$0.hasPrefix("何") && !frequentWords.contains($0) })
+        let total = words.reduce(0) { $0 + $1.count }
+        guard total > 1 else { return [] }
+        let scored = sections.enumerated().compactMap { order, section -> (order: Int, overlap: Int, section: ManualFeed.Section)? in
+            let text = ([section.title, section.body] + section.phrases + section.keywords).joined(separator: "\n")
+                .precomposedStringWithCompatibilityMapping
+            let length = words.filter(text.contains).reduce(0) { $0 + $1.count }
+            return length * 10 >= total * 7 ? (order, longestOverlap(of: question, in: text), section) : nil
+        }
+        return scored.sorted { $0.overlap == $1.overlap ? $0.order < $1.order : $0.overlap > $1.overlap }
+            .prefix(maximumSections).map(\.section)
+    }
+
+    /// どの節にも出てくる言葉
+    private static let frequentWords: Set<String> = ["方法", "場合", "時", "教"]
+
+    /// 質問の続いた文字が、そのまま入っている長さ（最も長いもの）
+    private static func longestOverlap(of question: String, in text: String) -> Int {
+        let characters = Array(question.precomposedStringWithCompatibilityMapping)
+        var best = 0
+        for start in characters.indices {
+            while start + best < characters.count, text.contains(String(characters[start...(start + best)])) { best += 1 }
+        }
+        return best
+    }
+
+    /// 続いた漢字、または2文字以上続いたカタカナ
+    private static func matchedWords(in text: String) -> [String] {
+        let plain = text.precomposedStringWithCompatibilityMapping
+        guard let regex = try? NSRegularExpression(pattern: "[\\u4E00-\\u9FFF々]+|[ァ-ヺー]{2,}") else { return [] }
+        return regex.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)).compactMap { match in
+            Range(match.range, in: plain).map { String(plain[$0]) }
+        }
+    }
+
+    /// 返ってきた答えの判定
+    enum Verdict: Equatable {
+        case accepted(ManualAnswer)
+        /// 答えられないと言っている・空
+        case declined
+        /// 根拠の節に無いものが混ざっている。`sources` は、AI が根拠に挙げた節のうち実在するもの
+        case blocked(sources: [ManualFeed.Section])
+
+        var sources: [ManualFeed.Section] {
+            if case .blocked(let sources) = self { return sources }
+            return []
+        }
+    }
+
+    /// `answer(from:candidates:)` の確かめに通ったものだけを `accepted` にする
+    static func verdict(on raw: ManualRawAnswer, candidates: [ManualFeed.Section]) -> Verdict {
+        var raw = raw
+        raw.text = cleaned(raw.text)
+        let sources = existingSections(ids: raw.sectionIDs, in: candidates)
+        if !showsID(raw.text, sources: sources), let answer = answer(from: raw, candidates: candidates) { return .accepted(answer) }
+        let hasLetters = ManualSearch.normalized(raw.text).contains(where: \.isLetter)
+        guard raw.isAnswered, hasLetters, !refusals.contains(where: raw.text.contains) else { return .declined }
+        return .blocked(sources: sources)
+    }
+
+    /// 「（説明 id: data）」のような、AI に渡した印の写しを除く。文の全体を囲む「」も外す
+    static func cleaned(_ text: String) -> String {
+        var result = text.replacingOccurrences(
+            of: #"\s*[（(\[［【]\s*(?:説明|節|根拠)?(?:の)?\s*id\s*[:：]?\s*[A-Za-z0-9_、,\s-]*[）)\]］】]"#, with: "",
+            options: [.regularExpression, .caseInsensitive]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let inner = result.dropFirst().dropLast()
+        // 画面の名前だけの短い答え（「設定」など）の「」は残す
+        if result.hasPrefix("「"), result.hasSuffix("」"), inner.count > 15, !inner.contains(where: { "「」".contains($0) }) {
+            result = String(inner)
+        }
+        return result
+    }
+
+    /// 答えの文に、節の id が残っているか。本文にも出てくる英字なら、id とはみなさない
+    private static func showsID(_ text: String, sources: [ManualFeed.Section]) -> Bool {
+        if text.range(of: #"(?<![A-Za-z])id\s*[:：]"#, options: [.regularExpression, .caseInsensitive]) != nil { return true }
+        return sources.contains { section in
+            let pattern = "(?<![A-Za-z0-9-])" + NSRegularExpression.escapedPattern(for: section.id) + "(?![A-Za-z0-9-])"
+            return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+                && section.body.range(of: pattern, options: [.regularExpression, .caseInsensitive]) == nil
         }
     }
 }

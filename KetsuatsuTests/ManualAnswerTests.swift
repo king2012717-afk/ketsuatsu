@@ -196,7 +196,7 @@ final class ManualAnswerTests: XCTestCase {
     func testOnlySelectedBodiesReachSecondStage() async throws {
         let sections = try manual()
         let model = FakeModel(ids: ["data", "nothing", "trouble"], raw: deletion)
-        let answer = try await ManualAnswerer.answer(question: "記録を全部消したい", sections: sections, model: model)
+        let answer = answered(try await ManualAnswerer.answer(question: "記録を全部消したい", sections: sections, model: model))
         XCTAssertEqual(answer?.sections.map(\.id), ["data"])
         XCTAssertEqual(model.prompts.count, 2)
         for section in sections {
@@ -207,7 +207,7 @@ final class ManualAnswerTests: XCTestCase {
     func testNoExistingSectionStopsBeforeSecondStage() async throws {
         for ids in [[], ["no-such-section"]] {
             let model = FakeModel(ids: ids, raw: deletion)
-            let answer = try await ManualAnswerer.answer(question: "天気を知りたい", sections: try manual(), model: model)
+            let answer = answered(try await ManualAnswerer.answer(question: "天気を知りたい", sections: try manual(), model: model))
             XCTAssertNil(answer)
             XCTAssertEqual(model.prompts.count, 1)
         }
@@ -215,7 +215,7 @@ final class ManualAnswerTests: XCTestCase {
 
     func testMeaninglessQuestionNeverReachesModel() async throws {
         let model = FakeModel(ids: ["data"], raw: deletion)
-        let answer = try await ManualAnswerer.answer(question: "したい", sections: try manual(), model: model)
+        let answer = answered(try await ManualAnswerer.answer(question: "したい", sections: try manual(), model: model))
         XCTAssertNil(answer)
         XCTAssertTrue(model.prompts.isEmpty)
     }
@@ -230,7 +230,7 @@ final class ManualAnswerTests: XCTestCase {
     @MainActor
     func testAssistantShowsAnswerNotFoundAndFailure() async throws {
         let expected = ManualAnswer(text: "答え", sections: [section("a")])
-        let found = ManualAssistant { _, _ in expected }
+        let found = ManualAssistant { _, _ in .answered(expected) }
         found.ask("したい", sections: [])
         XCTAssertEqual(found.phase, .idle, "意味の無い入力で動いた")
         found.ask("記録を消したい", sections: [])
@@ -256,7 +256,7 @@ final class ManualAnswerTests: XCTestCase {
         let assistant = ManualAssistant { question, _ in
             // 途中で止められても、最後まで動いてしまうモデル
             if question == "前の質問" { try? await Task.sleep(nanoseconds: 100_000_000) }
-            return ManualAnswer(text: question, sections: [])
+            return .answered(ManualAnswer(text: question, sections: []))
         }
         assistant.ask("前の質問", sections: [])
         assistant.reset()
@@ -264,5 +264,146 @@ final class ManualAnswerTests: XCTestCase {
         assistant.ask("次の質問", sections: [])
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(assistant.phase, .answered(ManualAnswer(text: "次の質問", sections: [])))
+    }
+
+    /// 返事のうち、AI の答え。近い説明・見つからないときは nil
+    private func answered(_ reply: ManualReply?) -> ManualAnswer? {
+        if case .answered(let answer) = reply { return answer }
+        return nil
+    }
+
+    // MARK: 取りこぼしを減らす（2026-12-31）
+
+    /// 決めた順に答えを返す偽物
+    private final class ScriptedModel: ManualLanguageModel {
+        private let ids: [String]
+        private var answers: [ManualRawAnswer]
+        private(set) var answerPrompts: [String] = []
+
+        init(ids: [String], answers: [ManualRawAnswer]) {
+            self.ids = ids
+            self.answers = answers
+        }
+
+        func selectSectionIDs(instructions: String, prompt: String) async throws -> [String] { ids }
+
+        func answer(instructions: String, prompt: String) async throws -> ManualRawAnswer {
+            answerPrompts.append(prompt)
+            return answers.removeFirst()
+        }
+    }
+
+    private var sampleSections: [ManualFeed.Section] {
+        [section("top", title: "はじめかた", body: "「開始」を押します。", phrases: ["遊び方を見たい"]),
+         section("ads", title: "広告", body: "広告を消す機能はありません。", phrases: ["広告を消したい"]),
+         section("mock", title: "模擬試験", body: "模試は「模試」から始めます。", phrases: ["本番の練習がしたい"])]
+    }
+
+    private let declined = ManualRawAnswer(isAnswered: false, text: "", sectionIDs: [])
+    private let goodAds = ManualRawAnswer(isAnswered: true, text: "広告を消す機能はありません。", sectionIDs: ["ads"])
+    private let inventedAds = ManualRawAnswer(isAnswered: true, text: "「広告オフ」を押します。", sectionIDs: ["ads"])
+
+    /// AI が節を選べなくても、「言葉で探す」で見つかる節で答える
+    func testSearchResultIsUsedWhenModelSelectsNothing() async throws {
+        let model = ScriptedModel(ids: [], answers: [goodAds])
+        let reply = try await ManualAnswerer.answer(question: "広告を消したい", sections: sampleSections, model: model)
+        guard case .answered(let answer) = reply else { return XCTFail("\(String(describing: reply))") }
+        XCTAssertEqual(answer.sections.map(\.id), ["ads"])
+        XCTAssertEqual(model.answerPrompts.count, 1)
+    }
+
+    /// AI も「言葉で探す」も外れたときは、質問の漢字・カタカナの言葉で探した節を見せる
+    func testRelatedSectionsAreUsedOnlyAsLastResort() {
+        let sections = sampleSections
+        XCTAssertEqual(ManualAnswerPolicy.relatedSections(to: "模試は何問？", in: sections).map(\.id), ["mock"])
+        for question in ["明日の天気は？", "月額いくら？", "株価を教えて", "いくら？"] {
+            XCTAssertEqual(ManualAnswerPolicy.relatedSections(to: question, in: sections), [], question)
+        }
+        XCTAssertEqual(ManualAnswerPolicy.candidates(selected: [sections[0]], found: [sections[1]], question: "模試は何問？",
+                                                     in: sections).map(\.id), ["top", "ads"])
+    }
+
+    /// 確かめで止まったら、1回だけ作り直す。直れば出す
+    func testBlockedAnswerIsRetriedOnce() async throws {
+        let fixed = ScriptedModel(ids: ["ads"], answers: [inventedAds, goodAds])
+        let reply = try await ManualAnswerer.answer(question: "広告を消したい", sections: sampleSections, model: fixed)
+        guard case .answered(let answer) = reply else { return XCTFail("\(String(describing: reply))") }
+        XCTAssertEqual(answer.text, goodAds.text)
+        XCTAssertEqual(fixed.answerPrompts.count, 2)
+        XCTAssertTrue(fixed.answerPrompts[1].hasPrefix(fixed.answerPrompts[0]), "説明と質問は同じものを渡す")
+        XCTAssertFalse(fixed.answerPrompts[1].contains("広告オフ"), "止めた答えを渡さない")
+    }
+
+    /// 作り直しても通らない答えは出さず、近い説明だけを出す
+    func testUngroundedAnswerNeverAppears() async throws {
+        let model = ScriptedModel(ids: ["ads"], answers: [inventedAds, inventedAds])
+        let reply = try await ManualAnswerer.answer(question: "広告を消したい", sections: sampleSections, model: model)
+        XCTAssertEqual(reply, .nearby([sampleSections[1]]))
+        XCTAssertEqual(model.answerPrompts.count, 2)
+    }
+
+    /// 答えられないと2回返ってきても、「言葉で探す」で見つかる説明は出す
+    func testDeclinedAnswerFallsBackToSearch() async throws {
+        let model = ScriptedModel(ids: ["top"], answers: [declined, declined])
+        let reply = try await ManualAnswerer.answer(question: "広告を消したい", sections: sampleSections, model: model)
+        XCTAssertEqual(reply, .nearby([sampleSections[1]]))
+    }
+
+    /// 使い方と関係の無い質問には、近い説明も出さない
+    func testUnrelatedQuestionIsNotFound() async throws {
+        let none = ScriptedModel(ids: [], answers: [])
+        let nothing = try await ManualAnswerer.answer(question: "明日の天気は？", sections: sampleSections, model: none)
+        XCTAssertNil(nothing)
+        XCTAssertTrue(none.answerPrompts.isEmpty)
+
+        // AI が関係の無い節を選んでも、答えられないと言えば、やり直さずに終わる
+        let wrong = ScriptedModel(ids: ["top"], answers: [declined])
+        let refused = try await ManualAnswerer.answer(question: "明日の天気は？", sections: sampleSections, model: wrong)
+        XCTAssertNil(refused)
+        XCTAssertEqual(wrong.answerPrompts.count, 1)
+    }
+
+    /// AI に渡した id の写しは除く。除けなければ出さない
+    func testSectionIDDoesNotAppearInAnswer() {
+        for text in ["「開始」を押します（説明 id: top）。", "「開始」を押します(id: top)。", "「開始」を押します[id:top]。"] {
+            XCTAssertEqual(ManualAnswerPolicy.cleaned(text), "「開始」を押します。", text)
+        }
+        XCTAssertEqual(ManualAnswerPolicy.cleaned("「設定」"), "「設定」")
+        XCTAssertEqual(ManualAnswerPolicy.cleaned("「動画広告を最後まで見るとヒントを追加できます」"), "動画広告を最後まで見るとヒントを追加できます")
+        XCTAssertEqual(ManualAnswerPolicy.cleaned("「開始」を押し、次に「設定」を開いてから「終了」"), "「開始」を押し、次に「設定」を開いてから「終了」")
+        for text in ["「開始」を押します。id: top", "top にあるとおり、「開始」を押します。"] {
+            let raw = ManualRawAnswer(isAnswered: true, text: text, sectionIDs: ["top"])
+            XCTAssertEqual(ManualAnswerPolicy.verdict(on: raw, candidates: sampleSections), .blocked(sources: [sampleSections[0]]), text)
+        }
+    }
+
+    /// 返ってこないときは、時間で打ち切って近い説明を出す。あとから答えが来ても出さない
+    @MainActor
+    func testSlowModelIsCutOff() async throws {
+        for (question, expected) in [("広告を消したい", ManualAssistant.Phase.nearby([sampleSections[1]])),
+                                     ("明日の天気は？", .failed("時間がかかっています。もう一度お試しください。"))] {
+            let slow = ManualAssistant(timeLimit: 0.05) { _, _ in
+                // 止められても、最後まで動いてしまうモデル
+                await withCheckedContinuation { done in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { done.resume() }
+                }
+                return .answered(ManualAnswer(text: "遅い答え", sections: []))
+            }
+            slow.ask(question, sections: sampleSections)
+            try await Task.sleep(nanoseconds: 150_000_000)
+            XCTAssertEqual(slow.phase, expected)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(slow.phase, expected)
+        }
+    }
+
+    /// 答えが出たあとに、時間切れの表示へ変わらない
+    @MainActor
+    func testAnswerStaysAfterTimeLimit() async throws {
+        let answer = ManualAnswer(text: "答え", sections: [])
+        let quick = ManualAssistant(timeLimit: 0.1) { _, _ in .answered(answer) }
+        quick.ask("広告を消したい", sections: sampleSections)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(quick.phase, .answered(answer))
     }
 }

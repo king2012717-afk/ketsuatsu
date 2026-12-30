@@ -158,6 +158,16 @@ struct ManualView: View {
                     }
                     .accessibilityIdentifier("manualAISource-\(section.id)")
                 }
+            case .nearby(let sections):
+                Text("答えを作れませんでした。近い説明はこちらです。")
+                    .foregroundStyle(.secondary)
+                ForEach(sections) { section in
+                    NavigationLink(value: section.id) {
+                        Label(section.title, systemImage: "text.book.closed")
+                    }
+                    .accessibilityIdentifier("manualAINearby-\(section.id)")
+                }
+                contactLink
             case .notFound:
                 Text("見つかりませんでした")
                     .foregroundStyle(.secondary)
@@ -178,6 +188,7 @@ struct ManualView: View {
         switch phase {
         case .idle, .working: break
         case .answered(let answer): AccessibilityNotification.Announcement("AI が作った答え。\(answer.text)").post()
+        case .nearby: AccessibilityNotification.Announcement("答えを作れませんでした。近い説明があります").post()
         case .notFound: AccessibilityNotification.Announcement("見つかりませんでした").post()
         case .failed(let message): AccessibilityNotification.Announcement(message).post()
         }

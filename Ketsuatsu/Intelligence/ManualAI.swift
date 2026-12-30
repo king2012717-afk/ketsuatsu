@@ -23,8 +23,8 @@ enum ManualAI {
         return false
     }
 
-    /// - Returns: 答え。マニュアルから答えられないときは nil
-    static func answer(question: String, sections: [ManualFeed.Section]) async throws -> ManualAnswer? {
+    /// - Returns: 返事。答えも近い説明も無いときは nil
+    static func answer(question: String, sections: [ManualFeed.Section]) async throws -> ManualReply? {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *), isAvailable {
             return try await ManualAnswerer.answer(question: question, sections: sections, model: ManualAppleModel())
@@ -33,7 +33,7 @@ enum ManualAI {
         throw UnavailableError()
     }
 
-    /// 失敗したときに画面に出す文。やり直しても答えられない失敗なら nil（「見つかりませんでした」を出す）
+    /// 失敗したときに画面に出す文。やり直しても答えられない失敗なら nil（近い説明か「見つかりませんでした」を出す）
     static func failureMessage(for error: Error) -> String? {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *), let generationError = error as? LanguageModelSession.GenerationError {
@@ -70,32 +70,35 @@ struct GeneratedManualSelection {
 @available(iOS 26.0, *)
 @Generable(description: "渡された説明だけを使った、質問への答え")
 struct GeneratedManualAnswer {
-    @Guide(description: "渡された説明だけで答えられるなら true。書いていなければ false")
-    var isAnswered: Bool
-
+    // 上から順に作られる。根拠を選び、答えを書いてから、答えられたかを決めさせる
     @Guide(description: "答えに使った説明の id。答えられなければ空", .maximumCount(3))
     var sectionIDs: [String]
 
     @Guide(description: "質問への答え。200文字以内の日本語。説明に書いてあることだけを使う。答えられなければ空")
     var answer: String
+
+    @Guide(description: "渡された説明だけで答えられるなら true。書いていなければ false")
+    var isAnswered: Bool
 }
 
 @available(iOS 26.0, *)
 struct ManualAppleModel: ManualLanguageModel {
-    /// 決まった答えがある仕事なので、ばらつきを抑える
-    private let options = GenerationOptions(temperature: 0.1)
+    /// 決まった答えがある仕事なので、毎回いちばん確からしい言葉を選ばせ、答えのばらつきを無くす。
+    /// 同じ言葉をくり返して止まらなくなることがあるので、長さも決めておく
+    private let selectionOptions = GenerationOptions(sampling: .greedy, maximumResponseTokens: 200)
+    private let answerOptions = GenerationOptions(sampling: .greedy, maximumResponseTokens: 800)
 
     // 段階ごとに新しいセッションにして、前の段階の文で一度に扱える量を使わないようにする
 
     func selectSectionIDs(instructions: String, prompt: String) async throws -> [String] {
         let session = LanguageModelSession(instructions: instructions)
-        return try await session.respond(to: prompt, generating: GeneratedManualSelection.self, options: options)
+        return try await session.respond(to: prompt, generating: GeneratedManualSelection.self, options: selectionOptions)
             .content.sectionIDs
     }
 
     func answer(instructions: String, prompt: String) async throws -> ManualRawAnswer {
         let session = LanguageModelSession(instructions: instructions)
-        let content = try await session.respond(to: prompt, generating: GeneratedManualAnswer.self, options: options)
+        let content = try await session.respond(to: prompt, generating: GeneratedManualAnswer.self, options: answerOptions)
             .content
         return ManualRawAnswer(isAnswered: content.isAnswered, text: content.answer, sectionIDs: content.sectionIDs)
     }
