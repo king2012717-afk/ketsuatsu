@@ -20,6 +20,8 @@ struct HistoryView: View {
     @State private var deleteFailure: SaveFailureMessage?
     /// 書き出す前に、健康情報を含むことを知らせる（仕様書 2-19）。
     @State private var showsExportNotice = false
+    /// 「使い方・よくある質問」を開くとき。
+    @State private var helpRequest: HelpRequest?
 
     private enum SlotFilter: String, CaseIterable, Identifiable {
         case all, morning, noon, evening
@@ -58,6 +60,12 @@ struct HistoryView: View {
                         Label("記録がありません", systemImage: "list.bullet.rectangle.portrait")
                     } description: {
                         Text(records.isEmpty ? "右上の＋から最初の記録を追加してください。" : "条件に合う記録がありません。")
+                    } actions: {
+                        if records.isEmpty {
+                            Button("はじめ方を見る") {
+                                helpRequest = HelpRequest(sectionID: "start")
+                            }
+                        }
                     }
                 } else {
                     list
@@ -82,6 +90,9 @@ struct HistoryView: View {
             }
         }
         .addRecordFlow(route: $route, defaultArm: settings.defaultArm)
+        .sheet(item: $helpRequest) { request in
+            ManualView(initialSectionID: request.sectionID)
+        }
         .sheet(item: $editingRecord) { record in
             RecordEditView(mode: .edit(record))
         }

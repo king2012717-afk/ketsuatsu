@@ -179,9 +179,14 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
             isDismantled = true
             pendingRetry?.cancel()
             pendingTimeout?.cancel()
-            banner?.destroy()
-            banner?.removeFromSuperview()
-            banner = nil
+            guard let banner else { return }
+            self.banner = nil
+            banner.removeFromSuperview()
+            // SwiftUI の更新処理の中で呼ばれるので、抜けてから SDK を呼ぶ（仕様書 1-13）。
+            Task { @MainActor in
+                await leaveSwiftUIUpdate()
+                banner.destroy()
+            }
         }
 
         func didLoadAd(with adInfo: LPMAdInfo) {
@@ -246,12 +251,13 @@ private struct LevelPlayBannerRepresentable: UIViewRepresentable {
 }
 
 /// 画面上部の常設バナー。同意と ATT が終わり、SDK の初期化が成功するまで View 自体を作らない（仕様書 1-7）。
+/// 「使い方・よくある質問」を開いている間も作らない。
 struct AdBanner: View {
     @ObservedObject private var controller = LevelPlayBannerController.shared
     @Environment(PrivacyConsentManager.self) private var consent
 
     var body: some View {
-        if AdConfiguration.isEnabled, consent.canRequestAds, controller.isReady {
+        if AdConfiguration.isEnabled, !AppNavigation.shared.isManualOpen, consent.canRequestAds, controller.isReady {
             LevelPlayBannerRepresentable()
                 .frame(width: 320, height: 50)
                 .frame(maxWidth: .infinity)

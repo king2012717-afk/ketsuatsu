@@ -14,6 +14,7 @@ struct SettingsView: View {
     @State private var isWorking = false
     @State private var message: AlertMessage?
     @State private var showsDeleteAllConfirmation = false
+    @State private var showsManual = false
     @State private var exportedFile: ExportedFile?
     /// 書き出す前に、健康情報を含むことを知らせる（仕様書 2-19）。
     @State private var showsExportNotice = false
@@ -45,10 +46,11 @@ struct SettingsView: View {
             Form {
                 // 使い方の入口は、設定のいちばん上に置く（仕様書 2-25）。
                 Section {
-                    Link(destination: YutarouAppsConfig.supportURL) {
-                        Label("使い方・よくある質問", systemImage: "questionmark.circle")
+                    Button {
+                        showsManual = true
+                    } label: {
+                        Label(ManualView.title, systemImage: "questionmark.circle")
                     }
-                    .accessibilityHint("公式サイトをブラウザで開きます")
                 }
 
                 Section {
@@ -160,6 +162,9 @@ struct SettingsView: View {
                 Button("キャンセル", role: .cancel) {}
             } message: {
                 Text(CSVExporter.privacyNotice)
+            }
+            .sheet(isPresented: $showsManual) {
+                ManualView()
             }
             .sheet(item: $exportedFile, onDismiss: CSVExporter.removeTemporaryFiles) { file in
                 ShareSheet(items: [file.url])
