@@ -74,17 +74,7 @@ struct ChartsView: View {
     }
 
     private var chartPoints: [AveragePoint] {
-        guard !usesRawPoints else {
-            return seriesSamples.map { sample in
-                AveragePoint(
-                    date: sample.measuredAt,
-                    systolic: Double(sample.systolic),
-                    diastolic: Double(sample.diastolic),
-                    pulse: sample.pulse.map(Double.init),
-                    count: 1
-                )
-            }
-        }
+        guard !usesRawPoints else { return BPAggregator.rawPoints(seriesSamples) }
         return BPAggregator.averages(seriesSamples, by: aggregationUnit)
     }
 

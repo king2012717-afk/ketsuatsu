@@ -59,7 +59,6 @@ enum CSVExporter {
         return url
     }
 
-    /// CSV のフィールドとして安全な形にする。
     /// 書き出した一時ファイルを消す。共有シートを閉じたときに呼ぶ。
     static func removeTemporaryFiles() {
         let fileManager = FileManager.default
@@ -73,10 +72,11 @@ enum CSVExporter {
     /// 書き出す前に表示する注意書き（仕様書 2-19：健康情報を含むことを共有前に示す）。
     static let privacyNotice = "書き出したファイルには、血圧・脈拍・服薬・メモなどの健康に関する情報が含まれます。送る相手や保存先にご注意ください。"
 
+    /// CSV のフィールドとして安全な形にする。
+    /// Swift は CR+LF を 1 文字として扱うので、文字ではなく unicodeScalars で調べる（監査 F3d72d9abaa）。
     static func escape(_ field: String) -> String {
-        guard field.contains(",") || field.contains("\"") || field.contains("\n") || field.contains("\r") else {
-            return field
-        }
+        let special: Set<Unicode.Scalar> = [",", "\"", "\n", "\r"]
+        guard field.unicodeScalars.contains(where: { special.contains($0) }) else { return field }
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 }

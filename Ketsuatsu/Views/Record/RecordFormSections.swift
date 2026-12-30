@@ -101,13 +101,19 @@ struct RecordFormSections: View {
                 draft.slot = MeasurementSlot.inferred(from: newValue)
             }
 
-            Picker("時間帯", selection: $draft.slot) {
+            // 手で選んだときだけ自動判定を止める（日時の変更による切り替えでは止めない。監査 F96d9e32443）。
+            Picker("時間帯", selection: Binding(
+                get: { draft.slot },
+                set: { newValue in
+                    draft.slot = newValue
+                    slotEditedManually = true
+                }
+            )) {
                 ForEach(MeasurementSlot.allCases) { slot in
                     Text(slot.title).tag(slot)
                 }
             }
             .pickerStyle(.segmented)
-            .onChange(of: draft.slot) { _, _ in slotEditedManually = true }
         } header: {
             Text("測定した日時")
         } footer: {

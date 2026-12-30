@@ -80,7 +80,9 @@ struct PeriodSelection: Equatable, Sendable {
     func dayCount(now: Date = Date(), calendar: Calendar = .current, fallbackStart: Date? = nil) -> Int {
         let interval: DateInterval?
         if filter == .all, let fallbackStart {
-            interval = DateInterval(start: calendar.startOfDay(for: fallbackStart), end: now)
+            // 記録が未来の日付だけのときは開始が現在より後になる。終わりが先だと DateInterval はアプリを終了させる（監査 F93c09cc062）。
+            let start = calendar.startOfDay(for: fallbackStart)
+            interval = DateInterval(start: start, end: max(now, start))
         } else {
             interval = self.interval(now: now, calendar: calendar)
         }

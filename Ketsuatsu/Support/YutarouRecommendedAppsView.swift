@@ -1,28 +1,42 @@
 import SwiftUI
 
+/// おすすめアプリの読み込みと、表示の回数の記録。
+///
+/// 共通部品からの変更点（仕様書 4-9）：読み直しのきっかけを設定画面に置くため、設定画面が持つ形にしている。
+/// 欄が空のときは欄の `.task` が動かないことがあり、読み込みに失敗すると欄が出ないままになるため（監査 F96052d538a）。
 @MainActor
-private final class YutarouRecommendedAppsViewModel: ObservableObject {
+final class YutarouRecommendedAppsViewModel: ObservableObject {
     @Published private(set) var apps: [YutarouApp] = []
     @Published private(set) var isLoading = true
-    private let currentAppID: String
-    private let currentCategory: String
-    private var hasLoaded = false
+    private let fetch: () async -> [YutarouApp]
+    private var isFetching = false
     /// recommended_app_impression をいつ送るかの記録（半分以上見えたか・前面の間に送ったか）。
     private var impressions = ImpressionTracker()
 
-    init(currentAppID: String, currentCategory: String) {
-        self.currentAppID = currentAppID
-        self.currentCategory = currentCategory
+    /// - Parameter fetch: 一覧を読み込む処理（テストで差し替えられる）。
+    init(fetch: @escaping () async -> [YutarouApp]) {
+        self.fetch = fetch
     }
 
-    func load() async {
-        guard !hasLoaded else { return }
-        hasLoaded = true
-        defer { isLoading = false }
-        apps = await YutarouAppsService.loadRecommendations(
-            currentAppID: currentAppID,
-            currentCategory: currentCategory
-        )
+    convenience init(currentAppID: String, currentCategory: String) {
+        self.init(fetch: {
+            await YutarouAppsService.loadRecommendations(
+                currentAppID: currentAppID,
+                currentCategory: currentCategory
+            )
+        })
+    }
+
+    /// まだ 1 件も取れていなければ読み込む。設定画面を開くたびに呼ぶ。
+    func loadIfNeeded() async {
+        guard apps.isEmpty, !isFetching else { return }
+        isFetching = true
+        isLoading = true
+        defer {
+            isFetching = false
+            isLoading = false
+        }
+        apps = await fetch()
     }
 
     /// 行の見えている割合が変わったときに呼ぶ。今回送るべきなら true を返す。
@@ -44,17 +58,13 @@ private final class YutarouRecommendedAppsViewModel: ObservableObject {
 
 /// 設定画面などに埋め込める、YutarouLabs共通のおすすめアプリ一覧。
 struct YutarouLabsRecommendedApps: View {
-    @StateObject private var viewModel: YutarouRecommendedAppsViewModel
+    /// 読み込み（`loadIfNeeded()`）は、この欄を置く画面が、開くたびに呼ぶ。
+    @ObservedObject private var viewModel: YutarouRecommendedAppsViewModel
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
 
-    init(currentAppID: String, currentCategory: String) {
-        _viewModel = StateObject(
-            wrappedValue: YutarouRecommendedAppsViewModel(
-                currentAppID: currentAppID,
-                currentCategory: currentCategory
-            )
-        )
+    init(viewModel: YutarouRecommendedAppsViewModel) {
+        self.viewModel = viewModel
     }
 
     var body: some View {
@@ -94,9 +104,6 @@ struct YutarouLabsRecommendedApps: View {
             if viewModel.isLoading || !viewModel.apps.isEmpty {
                 Text("YutarouLabsのおすすめ")
             }
-        }
-        .task {
-            await viewModel.load()
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
