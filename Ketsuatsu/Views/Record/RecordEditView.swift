@@ -35,8 +35,7 @@ struct RecordEditView: View {
         case .edit(let record):
             // 削除した直後（ヘルスケアのサンプルを消している間）にも、親の画面の更新でここが呼ばれる。
             // 消えた記録の値を読むと落ちることがあるので、読まない。
-            let isGone = record.isDeleted || record.modelContext == nil
-            _draft = State(initialValue: isGone ? BPDraft() : BPDraft(record: record))
+            _draft = State(initialValue: record.isGone ? BPDraft() : BPDraft(record: record))
         }
     }
 
@@ -173,8 +172,9 @@ struct RecordEditView: View {
         Task {
             if afterAlert { try? await Task.sleep(for: SaveFailureMessage.alertDismissalDelay) }
             let failure = await saveDraft()
-            isSaving = false
+            // 保存できたら isSaving は true のままにする。画面が閉じる途中の連打で、同じ記録を 2 件作らないため（監査 Fd30c16fcca）。
             if let failure {
+                isSaving = false
                 saveFailure = failure
             } else {
                 dismiss()
@@ -198,8 +198,8 @@ struct RecordEditView: View {
         guard case .edit(let record) = mode, !isSaving else { return }
         isSaving = true
         Task {
+            // 削除のあとは、知らせを出したときも必ず画面を閉じるので、isSaving は true のままにする（監査 Fd30c16fcca）。
             let outcome = await RecordService.delete(record, context: modelContext)
-            isSaving = false
             if let failure = outcome.failureMessage(notSaved: .delete) {
                 saveFailure = failure
             } else {

@@ -17,9 +17,12 @@ struct BPDraft: Equatable {
 
     /// 保存できる状態かどうか。
     var isValid: Bool {
-        guard let systolic, let diastolic else { return false }
+        guard let systolic, let diastolic, isPulseValid else { return false }
         return BPValueRange.isPlausible(systolic: systolic, diastolic: diastolic)
     }
+
+    /// 脈拍は空欄でもよい。入れたときは、あり得る範囲かを確かめる（監査 Fb3e2abf3a9）。
+    private var isPulseValid: Bool { pulse.map { BPValueRange.pulse.contains($0) } ?? true }
 
     var validationMessage: String? {
         guard let systolic else { return "収縮期（上）を入力してください。" }
@@ -27,6 +30,7 @@ struct BPDraft: Equatable {
         guard BPValueRange.systolic.contains(systolic) else { return "収縮期の値を確認してください。" }
         guard BPValueRange.diastolic.contains(diastolic) else { return "拡張期の値を確認してください。" }
         guard systolic > diastolic else { return "収縮期は拡張期より大きい値を入力してください。" }
+        guard isPulseValid else { return "脈拍の値を確認してください。" }
         return nil
     }
 

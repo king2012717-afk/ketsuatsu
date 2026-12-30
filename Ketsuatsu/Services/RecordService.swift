@@ -206,19 +206,26 @@ enum RecordService {
 
         let original = BPDraft(record: record)
         let originalUpdatedAt = record.updatedAt
-        apply(draft, to: record, photoData: settings.savePhotoWithRecord ? draft.photoData : nil)
+        // 「写真も保存する」の設定は、これから読み取る写真のためのもの。編集では見ない
+        // （オフにしたあとメモを直しただけで、残してあった写真が消えるため。監査 Fb8bd13917a）。
+        apply(draft, to: record)
         record.touch()
         guard persist(context) else {
-            apply(original, to: record, photoData: original.photoData)
+            apply(original, to: record)
             record.updatedAt = originalUpdatedAt
             return false
         }
+
+        // ヘルスケアから取り込んだ記録の UUID は、ほかのアプリのサンプルのもの。書き直すと同じ測定が 2 件並び、
+        // UUID を失うと次の取り込みで元の測定がもう 1 件入るので、ヘルスケアには触らない（監査 Fa5b4a010fb）。
+        guard record.source != .healthKit else { return true }
 
         // ヘルスケア側は更新できないので、書き出し済みなら消して書き直す。
         // 消せなかったときは UUID を残し、書き直しもしない（古いサンプルが残ったまま新しいサンプルを足すと、
         // ヘルスケアに同じ測定が 2 件並ぶ。監査 F81ae12118e）。次に編集したときに、もう一度消してから書き直す。
         if let uuid = record.healthKitUUID {
             do {
+                // 心拍数だけが残ったとき（書き込みの許可が無いとき）も、血圧は書き直す。
                 try await healthKit.delete(uuidString: uuid)
             } catch {
                 #if DEBUG
@@ -226,6 +233,8 @@ enum RecordService {
                 #endif
                 return true
             }
+            // 待っている間に記録が消されていたら、書き直さない。
+            guard !record.isGone else { return true }
             record.healthKitUUID = nil
             _ = persist(context)
         }
@@ -234,7 +243,7 @@ enum RecordService {
     }
 
     /// 下書きの内容を記録に入れる。
-    private static func apply(_ draft: BPDraft, to record: BPRecord, photoData: Data?) {
+    private static func apply(_ draft: BPDraft, to record: BPRecord) {
         guard let systolic = draft.systolic, let diastolic = draft.diastolic else { return }
         record.measuredAt = draft.measuredAt
         record.systolic = systolic
@@ -244,7 +253,7 @@ enum RecordService {
         record.arm = draft.arm
         record.note = draft.note
         record.tookMedication = draft.tookMedication
-        record.photoData = photoData
+        record.photoData = draft.photoData
     }
 
     /// 記録を 1 件削除する。
@@ -276,7 +285,9 @@ enum RecordService {
         var outcome = DeleteOutcome.deleted
         for uuid in uuids {
             do {
-                try await healthKit.delete(uuidString: uuid)
+                if try await healthKit.delete(uuidString: uuid) == .heartRateRemains {
+                    outcome = .healthKitSampleRemains
+                }
             } catch {
                 outcome = .healthKitSampleRemains
                 #if DEBUG
@@ -301,6 +312,8 @@ enum RecordService {
         case notWritten
         /// 書き出したことを端末に保存できなかった
         case notPersisted
+        /// 書き出している間に、記録が消された
+        case recordGone
     }
 
     /// 1 件をヘルスケアへ書き出し、その UUID を端末に保存する（保存しないと、次の起動で「未書き出し」に見え、
@@ -314,11 +327,17 @@ enum RecordService {
             date: record.measuredAt
         ) else { return .notWritten }
 
+        // 待っている間に記録が消されたら、値に触らず（触るとアプリが終了することがある）、書いたサンプルを消す（監査 Fa6f7336076）。
+        guard !record.isGone else {
+            _ = try? await healthKit.delete(uuidString: uuid)
+            return .recordGone
+        }
+
         record.healthKitUUID = uuid
         if persist(context) { return .exported }
 
         // 消すこともできなければ UUID を持ったままにする（アプリを開いている間は二重に書き出さず、次の保存で端末に残る）。
-        if (try? await healthKit.delete(uuidString: uuid)) != nil {
+        if (try? await healthKit.delete(uuidString: uuid)) != nil, !record.isGone {
             record.healthKitUUID = nil
         }
         return .notPersisted
@@ -336,12 +355,19 @@ enum RecordService {
         guard healthKit.canWrite else { return ExportSummary(exported: 0, failed: pending.count) }
 
         var exported = 0
+        var gone = 0
         for record in pending {
+            // 書き出している間に、ほかのタブで消された記録は飛ばす（監査 Fa6f7336076）。
+            guard !record.isGone else {
+                gone += 1
+                continue
+            }
             let result = await export(record, context: context)
             if result == .exported { exported += 1 }
+            if result == .recordGone { gone += 1 }
             if result == .notPersisted { break }
         }
-        return ExportSummary(exported: exported, failed: pending.count - exported)
+        return ExportSummary(exported: exported, failed: pending.count - exported - gone)
     }
 
     /// ヘルスケアの血圧データを取り込む。すでに同じ内容がある場合は飛ばす。
@@ -358,6 +384,16 @@ enum RecordService {
         let existing = try context.fetch(FetchDescriptor<BPRecord>())
         let existingUUIDs = Set(existing.compactMap(\.healthKitUUID))
 
+        // 値ごとの測定日時。今回取り込んだぶんも加えていき、同じ測定が一度に 2 件来ても 1 件だけにする（監査 F7bff165187）。
+        struct Pressure: Hashable {
+            let systolic: Int
+            let diastolic: Int
+        }
+        var knownDates: [Pressure: [Date]] = [:]
+        for record in existing {
+            knownDates[Pressure(systolic: record.systolic, diastolic: record.diastolic), default: []].append(record.measuredAt)
+        }
+
         var imported: [BPRecord] = []
         var skipped = 0
 
@@ -368,11 +404,8 @@ enum RecordService {
                 continue
             }
             // UUID が違っても、ほぼ同時刻で同じ値なら重複とみなす。
-            let isDuplicate = existing.contains { record in
-                abs(record.measuredAt.timeIntervalSince(reading.date)) < 60
-                    && record.systolic == reading.systolic
-                    && record.diastolic == reading.diastolic
-            }
+            let pressure = Pressure(systolic: reading.systolic, diastolic: reading.diastolic)
+            let isDuplicate = knownDates[pressure, default: []].contains { abs($0.timeIntervalSince(reading.date)) < 60 }
             if isDuplicate {
                 skipped += 1
                 continue
@@ -389,6 +422,7 @@ enum RecordService {
             )
             context.insert(record)
             imported.append(record)
+            knownDates[pressure, default: []].append(reading.date)
         }
 
         guard persist(context) else {

@@ -12,6 +12,10 @@ final class RecordServiceHealthKitTests: XCTestCase {
 
         var canWrite = true
         var failsDelete = false
+        /// 心拍数の書き込みの許可が無く、心拍数だけが残る状態を再現する。
+        var leavesHeartRate = false
+        /// 書き出しの途中（返事を待っている間）に起きること。引数は何回目の書き出しか。
+        var duringSave: ((Int) async -> Void)?
         var readings: [HealthKitService.ImportedReading] = []
         private(set) var saved: [String] = []
         private(set) var deleted: [String] = []
@@ -20,13 +24,15 @@ final class RecordServiceHealthKitTests: XCTestCase {
         func save(systolic: Int, diastolic: Int, pulse: Int?, date: Date) async throws -> String {
             next += 1
             let uuid = "sample-\(next)"
+            await duringSave?(next)
             saved.append(uuid)
             return uuid
         }
 
-        func delete(uuidString: String) async throws {
+        func delete(uuidString: String) async throws -> HealthKitDeletion {
             if failsDelete { throw DeleteFailure() }
             deleted.append(uuidString)
+            return leavesHeartRate ? .heartRateRemains : .deleted
         }
 
         func importReadings(since startDate: Date) async throws -> [HealthKitService.ImportedReading] { readings }
@@ -274,6 +280,121 @@ final class RecordServiceHealthKitTests: XCTestCase {
 
         XCTAssertEqual(summary, .init(imported: 2, skipped: 0))
         XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<BPRecord>()), 2)
+    }
+
+    /// 一度の取り込みの中に、UUID だけが違う同じ測定が 2 件あっても 1 件だけ入れる（監査 F7bff165187）。
+    @MainActor
+    func testImportSkipsDuplicatesWithinOneImport() async throws {
+        let (container, fake, settings) = try setUpService()
+        let context = ModelContext(container)
+        fake.readings = [reading(systolic: 120), reading(systolic: 120, after: 30), reading(systolic: 121)]
+
+        let summary = try await RecordService.importFromHealthKit(context: context, since: .distantPast, settings: settings)
+
+        XCTAssertEqual(summary, RecordService.ImportSummary(imported: 2, skipped: 1))
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<BPRecord>()), 2)
+    }
+
+    /// 取り込んだ記録を編集しても、ヘルスケアに書き出さず、もう一度取り込んでも増えない（監査 Fa5b4a010fb）。
+    @MainActor
+    func testEditingImportedRecordDoesNotTouchHealthKit() async throws {
+        let (container, fake, settings) = try setUpService()
+        let context = ModelContext(container)
+        let imported = reading(systolic: 120)
+        fake.readings = [imported]
+        _ = try await RecordService.importFromHealthKit(context: context, since: .distantPast, settings: settings)
+        let record = try XCTUnwrap(try context.fetch(FetchDescriptor<BPRecord>()).first)
+
+        let updated = await RecordService.update(record, with: draft(135, 88), context: context, settings: settings)
+
+        XCTAssertTrue(updated)
+        XCTAssertEqual(record.systolic, 135)
+        XCTAssertEqual(record.healthKitUUID, imported.id.uuidString)
+        XCTAssertTrue(fake.saved.isEmpty)
+        XCTAssertTrue(fake.deleted.isEmpty)
+
+        let again = try await RecordService.importFromHealthKit(context: context, since: .distantPast, settings: settings)
+        XCTAssertEqual(again, RecordService.ImportSummary(imported: 0, skipped: 1))
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<BPRecord>()), 1)
+    }
+
+    private func reading(systolic: Int, after seconds: TimeInterval = 0) -> HealthKitService.ImportedReading {
+        HealthKitService.ImportedReading(
+            id: UUID(),
+            date: Date(timeIntervalSince1970: 1_800_000_000 + seconds),
+            systolic: systolic,
+            diastolic: 80,
+            pulse: 60
+        )
+    }
+
+    // MARK: - 心拍数だけが残ったとき（監査 Fa350d9fd69）
+
+    /// 削除では知らせ、編集では書き直しを止めない。
+    @MainActor
+    func testRemainingHeartRateIsReportedOnDeleteButDoesNotStopUpdate() async throws {
+        let (container, fake, settings) = try setUpService()
+        let context = ModelContext(container)
+        let created = await RecordService.create(from: draft(130, 85), context: context, settings: settings)
+        let record = try XCTUnwrap(created?.record)
+        fake.leavesHeartRate = true
+
+        let updated = await RecordService.update(record, with: draft(128, 82), context: context, settings: settings)
+        XCTAssertTrue(updated)
+        XCTAssertEqual(record.healthKitUUID, "sample-2")
+
+        let deleted = await RecordService.delete(record, context: context)
+        XCTAssertEqual(deleted, .healthKitSampleRemains)
+    }
+
+    // MARK: - 書き出しの途中で記録が消されたとき（監査 Fa6f7336076）
+
+    /// まだ書き出していない記録が消されたら飛ばし、残りを書き出す。
+    @MainActor
+    func testPendingExportSkipsRecordDeletedWhileWaiting() async throws {
+        let (container, fake, settings) = try setUpService()
+        let context = ModelContext(container)
+        let records = try insertThreeRecords(into: context)
+        fake.duringSave = { count in
+            if count == 1 { _ = await RecordService.delete(records[1], context: context) }
+        }
+
+        let summary = await RecordService.exportPendingToHealthKit(context: context, settings: settings)
+
+        XCTAssertEqual(summary, RecordService.ExportSummary(exported: 2, failed: 0))
+        XCTAssertEqual(fake.saved.count, 2)
+        XCTAssertTrue(fake.deleted.isEmpty)
+    }
+
+    /// 書き出している最中の記録が消されたら、書いたサンプルも消す。
+    @MainActor
+    func testPendingExportRemovesSampleOfRecordDeletedWhileSaving() async throws {
+        let (container, fake, settings) = try setUpService()
+        let context = ModelContext(container)
+        let records = try insertThreeRecords(into: context)
+        fake.duringSave = { count in
+            if count == 2 { _ = await RecordService.delete(records[1], context: context) }
+        }
+
+        let summary = await RecordService.exportPendingToHealthKit(context: context, settings: settings)
+
+        XCTAssertEqual(summary, RecordService.ExportSummary(exported: 2, failed: 0))
+        XCTAssertEqual(fake.deleted, ["sample-2"])
+    }
+
+    /// 測定日時の古い順に 3 件入れる（書き出しもこの順になる）。
+    @MainActor
+    private func insertThreeRecords(into context: ModelContext) throws -> [BPRecord] {
+        let records = (0..<3).map { index in
+            BPRecord(
+                measuredAt: Date(timeIntervalSince1970: 1_800_000_000 + Double(index) * 3600),
+                systolic: 120 + index,
+                diastolic: 80
+            )
+        }
+        for record in records { context.insert(record) }
+        try context.save()
+        return records
     }
 
     /// ヘルスケア連携が無効なら、書き出しも UUID の保存もしない。

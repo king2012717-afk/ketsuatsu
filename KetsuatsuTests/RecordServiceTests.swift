@@ -169,6 +169,46 @@ final class RecordServiceTests: XCTestCase {
         XCTAssertEqual(deleted, .notSaved)
     }
 
+    // MARK: - 写真（監査 Fb8bd13917a）
+
+    /// 「写真も保存する」をオフにしたあとメモだけを直しても、残してあった写真は消えない。編集画面で消したときだけ消える。
+    @MainActor
+    func testEditingKeepsPhotoWhenPhotoSavingIsOff() async throws {
+        let context = try makeContext()
+        let settings = AppSettings(defaults: defaults)
+        settings.savePhotoWithRecord = false
+        let photo = Data([1, 2, 3])
+        let record = BPRecord(systolic: 130, diastolic: 85, photoData: photo)
+        context.insert(record)
+        try context.save()
+
+        var edited = BPDraft(record: record)
+        edited.note = "散歩のあと"
+        await RecordService.update(record, with: edited, context: context, settings: settings)
+        XCTAssertEqual(record.note, "散歩のあと")
+        XCTAssertEqual(record.photoData, photo)
+
+        edited.photoData = nil
+        await RecordService.update(record, with: edited, context: context, settings: settings)
+        XCTAssertNil(record.photoData)
+    }
+
+    // MARK: - 脈拍の確認（監査 Fb3e2abf3a9）
+
+    func testPulseOutOfRangeCannotBeSaved() {
+        var entry = draft(120, 80)
+        for pulse in [7, 700] {
+            entry.pulse = pulse
+            XCTAssertFalse(entry.isValid)
+            XCTAssertEqual(entry.validationMessage, "脈拍の値を確認してください。")
+        }
+        entry.pulse = 70
+        XCTAssertTrue(entry.isValid)
+        entry.pulse = nil
+        XCTAssertTrue(entry.isValid, "脈拍は空欄でも保存できる")
+        XCTAssertNil(entry.validationMessage)
+    }
+
     /// 値が足りない下書きは、保存したことにしない。
     @MainActor
     func testUpdateWithIncompleteDraftReportsFailure() async throws {
