@@ -28,6 +28,14 @@ enum ManualStore {
         return bundled.updatedAt > saved.updatedAt ? bundled : saved
     }
 
+    /// 公式サイトから届いたものを、保存済みと取り替えてよいか。サイトが前の内容に戻ったときなど、
+    /// 保存済みより古いものでは取り替えない。同じ日付なら、同じ日に直したものかもしれないので取り替える。
+    /// - Parameter saved: 無い・壊れていて読めないときは nil
+    static func shouldAdopt(fetched: ManualFeed, saved: ManualFeed?) -> Bool {
+        guard let saved else { return true }
+        return fetched.updatedAt >= saved.updatedAt
+    }
+
     /// 公式サイトの返事を受け取ってよいか。転送された先が別の場所なら使わない
     static func accepts(statusCode: Int, url: URL?, byteCount: Int) -> Bool {
         statusCode == 200 && isAllowed(url) && byteCount > 0 && byteCount <= maximumBytes
@@ -35,5 +43,13 @@ enum ManualStore {
 
     static func isAllowed(_ url: URL?) -> Bool {
         url?.scheme?.lowercased() == "https" && url?.host?.lowercased() == feedURL.host
+    }
+
+    /// 本文のリンクを開いてよいか。https だけ。
+    /// サポートのページは「お問い合わせ」のボタンからだけ開くので、本文からは開かない
+    static func canOpenFromBody(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+        let isOfficialSite = host == feedURL.host || host == "www.yutaroulabs.com"
+        return !(isOfficialSite && url.pathComponents.dropFirst().first?.lowercased() == "support")
     }
 }

@@ -183,7 +183,12 @@ struct ManualView: View {
         }
     }
 
-    private var contactLink: some View {
+    private var contactLink: some View { ManualContactLink() }
+}
+
+/// 「お問い合わせ」。サポートのページを開くのはこのボタンだけ
+private struct ManualContactLink: View {
+    var body: some View {
         Link(destination: YutarouAppsConfig.supportURL) {
             Label("お問い合わせ", systemImage: "envelope")
         }
@@ -200,6 +205,11 @@ private struct ManualSectionView: View {
                 ForEach(Array(ManualBlock.blocks(from: section.body).enumerated()), id: \.offset) { _, block in
                     row(for: block)
                 }
+                // 本文の「この画面の『お問い合わせ』から」に合わせる
+                if section.id == "contact" {
+                    ManualContactLink()
+                        .padding(.top, 8)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
@@ -207,10 +217,6 @@ private struct ManualSectionView: View {
         .background(Theme.pageBackground)
         .navigationTitle(section.title)
         .navigationBarTitleDisplayMode(.inline)
-        // 本文のリンクは https だけ開く
-        .environment(\.openURL, OpenURLAction { url in
-            url.scheme?.lowercased() == "https" ? .systemAction : .discarded
-        })
     }
 
     @ViewBuilder
@@ -240,7 +246,12 @@ private struct ManualSectionView: View {
     /// 太字・リンクなど、文の中の書き方だけを反映する
     private static func styled(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        var styled = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        // 開けないリンクは、押せない普通の文にする
+        for (link, range) in styled.runs[\.link] {
+            if let link, !ManualStore.canOpenFromBody(link) { styled[range].link = nil }
+        }
+        return styled
     }
 }
 

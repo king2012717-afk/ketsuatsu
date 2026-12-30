@@ -21,6 +21,8 @@ final class ManualLibrary: ObservableObject {
     private let defaults: UserDefaults
     private let savedFileURL: URL
     private let bundledFeed: ManualFeed?
+    /// 公式サイトから読んで保存したもの。無い・壊れていて読めないときは nil
+    private var savedFeed: ManualFeed?
     private let appVersion: String
     private let download: Downloader
     private var isFetching = false
@@ -37,10 +39,8 @@ final class ManualLibrary: ObservableObject {
         self.appVersion = appVersion
         self.download = download
         bundledFeed = bundled.flatMap(Self.parse)
-        feed = ManualStore.newest(
-            saved: (try? Data(contentsOf: savedFileURL)).flatMap(Self.parse),
-            bundled: bundledFeed
-        )
+        savedFeed = (try? Data(contentsOf: savedFileURL)).flatMap(Self.parse)
+        feed = ManualStore.newest(saved: savedFeed, bundled: bundledFeed)
     }
 
     nonisolated static var defaultSavedFileURL: URL {
@@ -75,14 +75,16 @@ final class ManualLibrary: ObservableObject {
         adopt(data)
     }
 
-    /// 公式サイトから読んだものを保存する。形が違うものは捨てる。
-    /// - Returns: 保存できる形だったら true
+    /// 公式サイトから読んだものを保存する。形が違うもの・保存済みより古いものは捨てる。
+    /// - Returns: 使ったら true
     @discardableResult
     func adopt(_ data: Data) -> Bool {
-        guard let fetched = Self.parse(data) else { return false }
+        guard let fetched = Self.parse(data),
+              ManualStore.shouldAdopt(fetched: fetched, saved: savedFeed) else { return false }
         try? FileManager.default.createDirectory(at: savedFileURL.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         try? data.write(to: savedFileURL, options: .atomic)
+        savedFeed = fetched
         feed = ManualStore.newest(saved: fetched, bundled: bundledFeed)
         return true
     }

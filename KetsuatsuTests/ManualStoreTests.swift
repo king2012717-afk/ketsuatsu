@@ -74,6 +74,14 @@ final class ManualStoreTests: XCTestCase {
         XCTAssertEqual(ManualStore.newest(saved: saved, bundled: bundled), saved)
     }
 
+    func testOnlySameOrNewerFeedIsAdopted() throws {
+        let saved = try feed(updatedAt: "2027-01-05")
+        XCTAssertFalse(ManualStore.shouldAdopt(fetched: try feed(updatedAt: "2027-01-04"), saved: saved))
+        XCTAssertTrue(ManualStore.shouldAdopt(fetched: try feed(updatedAt: "2027-01-05"), saved: saved))
+        XCTAssertTrue(ManualStore.shouldAdopt(fetched: try feed(updatedAt: "2027-01-06"), saved: saved))
+        XCTAssertTrue(ManualStore.shouldAdopt(fetched: saved, saved: nil))
+    }
+
     // MARK: 読み直しの間隔
 
     private func shouldFetch(after interval: TimeInterval, lastVersion: String? = "1.6") -> Bool {
@@ -107,7 +115,70 @@ final class ManualStoreTests: XCTestCase {
         }
     }
 
+    /// サポートのページは「お問い合わせ」のボタンからだけ開く
+    func testBodyLinksCannotOpenSupportPage() throws {
+        for blocked in ["https://yutaroulabs.com/support/ketsuatsu-record/", "https://yutaroulabs.com/support",
+                        "https://YutarouLabs.com/Support/", "https://www.yutaroulabs.com/support/",
+                        "https://yutaroulabs.com//support/", "http://example.com/", "tel:0000", "/support/"] {
+            XCTAssertFalse(ManualStore.canOpenFromBody(try XCTUnwrap(URL(string: blocked))), blocked)
+        }
+        for allowed in ["https://yutaroulabs.com/privacy/ketsuatsu-record/", "https://support.apple.com/ja-jp"] {
+            XCTAssertTrue(ManualStore.canOpenFromBody(try XCTUnwrap(URL(string: allowed))), allowed)
+        }
+    }
+
+    func testBundledCopyHasNoSupportPageLink() throws {
+        let data = try XCTUnwrap(ManualLibrary.bundledData(), "同梱の控えが無い")
+        let feed = try XCTUnwrap(ManualFeed.parse(data, app: ManualStore.app, lang: ManualStore.lang))
+        for section in feed.sections { XCTAssertFalse(section.body.contains("/support"), section.id) }
+        XCTAssertEqual(feed.section(id: "contact")?.body.contains("この画面の「お問い合わせ」から"), true)
+    }
+
     // MARK: 保存
+
+    /// サイトが前の内容に戻っても、保存済みの新しいものを消さない
+    @MainActor
+    func testOlderFeedDoesNotReplaceSavedCopy() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ManualStoreTests-\(UUID().uuidString)/ja.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let bundled = try json(updatedAt: "2026-12-30", title: "同梱")
+        let saved = try json(updatedAt: "2027-01-05", title: "保存済み")
+        let older = try json(updatedAt: "2027-01-01", title: "古い")
+        XCTAssertTrue(ManualLibrary(savedFileURL: file, bundled: bundled, appVersion: "1.6").adopt(saved))
+
+        // 起動し直しながら2回届いても同じ
+        for _ in 0..<2 {
+            let library = ManualLibrary(savedFileURL: file, bundled: bundled, appVersion: "1.6")
+            XCTAssertEqual(library.feed?.updatedAt, "2027-01-05")
+            XCTAssertFalse(library.adopt(older))
+            XCTAssertEqual(library.feed?.sections.first?.title, "保存済み")
+            XCTAssertEqual(try Data(contentsOf: file), saved)
+        }
+
+        let library = ManualLibrary(savedFileURL: file, bundled: bundled, appVersion: "1.6")
+        XCTAssertTrue(library.adopt(try json(updatedAt: "2027-01-05", title: "同じ日の直し")))
+        XCTAssertEqual(library.feed?.sections.first?.title, "同じ日の直し")
+        let next = ManualLibrary(savedFileURL: file, bundled: bundled, appVersion: "1.6")
+        XCTAssertEqual(next.feed?.sections.first?.title, "同じ日の直し")
+    }
+
+    @MainActor
+    func testBrokenSavedCopyIsReplaced() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ManualStoreTests-\(UUID().uuidString)/ja.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"updatedAt\": \"2099-01-01\"".utf8).write(to: file)
+        let bundled = try json(updatedAt: "2026-12-30", title: "同梱")
+        let site = try json(updatedAt: "2027-01-01", title: "公式サイト")
+
+        let library = ManualLibrary(savedFileURL: file, bundled: bundled, appVersion: "1.6")
+        XCTAssertEqual(library.feed?.sections.first?.title, "同梱")
+        XCTAssertTrue(library.adopt(site))
+        XCTAssertEqual(library.feed?.sections.first?.title, "公式サイト")
+        XCTAssertEqual(try Data(contentsOf: file), site)
+    }
 
     @MainActor
     func testFetchedManualIsSavedAndUsedNextLaunch() throws {

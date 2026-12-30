@@ -149,7 +149,7 @@ enum ManualAnswerPolicy {
     /// 画面に出してよい答えだけを返す。次のどれかなら nil。
     /// - 答えられないと言っている・空
     /// - 根拠の節が、渡した節の中に1つも無い
-    /// - 根拠の節に無い画面の名前（「」の中）・数字・URL・英字の名前が入っている
+    /// - 根拠の節に無い画面の名前（「」の中）・量や数字・URL・英字の名前が入っている
     /// - 根拠の節に無い、体や病気についての言葉が入っている
     static func answer(from raw: ManualRawAnswer, candidates: [ManualFeed.Section]) -> ManualAnswer? {
         let text = raw.text.replacingOccurrences(of: "**", with: "")
@@ -174,8 +174,8 @@ enum ManualAnswerPolicy {
         let names = matches(of: "[「『]([^「」『』]+)[」』]", in: text).map(Self.comparable)
         guard names.allSatisfy({ $0.isEmpty || comparable.contains($0) }) else { return false }
 
-        let knownNumbers = Set(numbers(in: source))
-        guard numbers(in: text).allSatisfy(knownNumbers.contains) else { return false }
+        // 漢数字の量（「三時間」）も見る
+        guard ManualQuantity.areGrounded(text, in: source) else { return false }
 
         // 「」で囲まない英字の名前（ほかのアプリ・機器・サイト）
         let knownWords = Set(latinWords(in: source)).union(commonWords)
@@ -202,13 +202,6 @@ enum ManualAnswerPolicy {
 
     private static func comparable(_ text: String) -> String {
         String(ManualSearch.normalized(text).map(ManualSearch.folded))
-    }
-
-    /// 文の中の数字。箇条書きの番号（行の頭の「1.」）と、数え直しただけの「2つ」は除く
-    private static func numbers(in text: String) -> [String] {
-        let plain = text.precomposedStringWithCompatibilityMapping
-            .replacingOccurrences(of: #"(?m)^\s*\d+[.)、]\s*"#, with: "", options: .regularExpression)
-        return matches(of: #"(\d+)(?![\dつ])"#, in: plain)
     }
 
     private static func matches(of pattern: String, in text: String) -> [String] {
