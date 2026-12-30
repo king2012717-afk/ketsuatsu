@@ -16,6 +16,9 @@ final class BatchImportModelTests: XCTestCase {
 
     override func tearDown() {
         defaults.removePersistentDomain(forName: suiteName)
+        MainActor.assumeIsolated {
+            RecordService.saveContext = { try $0.save() }
+        }
         super.tearDown()
     }
 
@@ -84,6 +87,41 @@ final class BatchImportModelTests: XCTestCase {
 
         XCTAssertEqual(outcomes.compactMap { $0 }.count, 1)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<BPRecord>()), 2)
+    }
+
+    // MARK: - 一部だけ保存できたとき（監査 F02a6e11d15）
+
+    private struct SaveFailure: Error {}
+
+    /// 保存できなかった記録は選んだまま残り、もう一度保存するとその分だけが入る（保存済みの記録は二重にならない）。
+    @MainActor
+    func testRetrySavesOnlyUnsavedItems() async throws {
+        let model = modelWithTwoValidItems()
+        let context = try inMemoryContext()
+        let settings = AppSettings(defaults: defaults)
+        var remaining = 1
+        RecordService.saveContext = { context in
+            guard remaining > 0 else { throw SaveFailure() }
+            remaining -= 1
+            try context.save()
+        }
+
+        let first = await model.save(context: context, settings: settings)
+
+        XCTAssertEqual(first, .init(selected: 2, saved: 1))
+        XCTAssertFalse(model.hasSaved)
+        XCTAssertEqual(model.items.map(\.isSaved), [true, false])
+        XCTAssertEqual(model.selectedCount, 1)
+        model.selectAll()
+        XCTAssertEqual(model.selectedCount, 1, "保存済みの記録は選べない")
+
+        RecordService.saveContext = { try $0.save() }
+        let second = await model.save(context: context, settings: settings)
+
+        XCTAssertEqual(second, .init(selected: 1, saved: 1))
+        XCTAssertTrue(model.hasSaved)
+        let systolics = try context.fetch(FetchDescriptor<BPRecord>()).map(\.systolic).sorted()
+        XCTAssertEqual(systolics, [120, 121])
     }
 
     func testUnsavedCount() {
@@ -175,6 +213,66 @@ final class BatchImportModelTests: XCTestCase {
         XCTAssertEqual(model.failedCount, 1)
         XCTAssertEqual(model.selectedCount, 1)
         XCTAssertNil(model.items[0].thumbnail)
+        XCTAssertTrue(model.items[0].failedToLoad)
+        XCTAssertEqual(model.loadFailureCount, 1)
+        XCTAssertNotNil(model.items[0].photo, "もう一度読み込めるように残す")
+        XCTAssertNil(model.items[1].photo)
+    }
+
+    /// 読み込めなかった写真だけを、もう一度読み込める（監査 Fd2fa6a2bf9）。
+    @MainActor
+    func testReloadsOnlyFailedPhotos() async {
+        let image = smallImage()
+        let recorder = Recorder()
+        let model = BatchImportModel(
+            photos: [
+                PickedPhoto { @MainActor in
+                    recorder.events.append("1")
+                    return recorder.events.count == 1 ? nil : LoadedPhoto(image: image, capturedAt: nil)
+                },
+                PickedPhoto { @MainActor in
+                    recorder.events.append("2")
+                    return LoadedPhoto(image: image, capturedAt: nil)
+                },
+            ],
+            defaultArm: .unspecified,
+            recognize: { _ in BPParseResult(systolic: 120, diastolic: 80, confidence: 0.9) }
+        )
+        await model.analyze()
+        XCTAssertEqual(model.loadFailureCount, 1)
+
+        model.prepareToReloadFailedPhotos()
+        XCTAssertTrue(model.isAnalyzing)
+        await model.analyze()
+
+        XCTAssertEqual(recorder.events, ["1", "2", "1"])
+        XCTAssertFalse(model.isAnalyzing)
+        XCTAssertEqual(model.loadFailureCount, 0)
+        XCTAssertNotNil(model.items[0].thumbnail)
+        XCTAssertEqual(model.selectedCount, 2)
+    }
+
+    /// 画面を閉じたら（Task のキャンセル）、残りの写真は読み込まない（監査 F7613528434）。
+    @MainActor
+    func testStopsWhenCancelled() async {
+        let recorder = Recorder()
+        var task: Task<Void, Never>?
+        let model = BatchImportModel(
+            photos: (1...3).map { trackedPhoto($0, recorder: recorder) },
+            defaultArm: .unspecified,
+            recognize: { _ in
+                recorder.events.append("読み取り")
+                task?.cancel()
+                return BPParseResult(systolic: 120, diastolic: 80, confidence: 0.9)
+            }
+        )
+
+        task = Task { await model.analyze() }
+        await task?.value
+
+        XCTAssertEqual(recorder.events, ["読み込み1", "読み取り"])
+        XCTAssertEqual(model.analyzedCount, 1)
+        XCTAssertEqual(model.loadFailureCount, 0, "読み込んでいない写真を失敗にしない")
     }
 
     /// 画像のデータから、全体をデコードせずに指定の大きさまで縮める。

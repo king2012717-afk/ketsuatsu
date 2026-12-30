@@ -52,6 +52,14 @@ final class PeriodSelectionTests: XCTestCase {
         XCTAssertNil(PeriodSelection(filter: .all).interval(now: date(10, 25), calendar: calendar))
     }
 
+    /// 記録が翌日の日付だけでも、期間の長さを求めて落ちない（監査 F93c09cc062）。
+    func testAllPeriodAcceptsFutureRecord() {
+        let selection = PeriodSelection(filter: .all)
+        let now = date(10, 25, hour: 23)
+
+        XCTAssertEqual(selection.dayCount(now: now, calendar: calendar, fallbackStart: date(10, 26, hour: 0)), 1)
+    }
+
     func testCustomIntervalIncludesBothEndDays() {
         let selection = PeriodSelection(
             filter: .custom,

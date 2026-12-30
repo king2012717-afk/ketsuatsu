@@ -12,6 +12,8 @@ v2 の共通部品の実物は `book` リポジトリにある。このアプリ
 | `AnalyticsVisibility.swift` | `Ketsuatsu/Support/AnalyticsVisibility.swift` と `ImpressionTracker.swift`（半分以上の表示・重複抑止） |
 | `AppAnalytics.swift` | `Ketsuatsu/Services/AppAnalytics.swift`（このアプリ固有のイベント） |
 
+必須のイベント名・パラメータ・設定キーが欠けていないかは `KetsuatsuTests/CommonComponentTests.swift` で確かめる（仕様書 4-9）。
+
 ### 独自に持っている部分（仕様書 4-9：独自変更の理由）
 
 `third_entry_completed` の通算カウンタと基準値は、共通部品を置く前から `EntryMilestoneTracker` が持っている。規則は `AnalyticsProgress` と同じ（計測開始時点の件数を基準値にする・保存の成功だけを足す・削除しても減らさない・節目は一度だけ）。

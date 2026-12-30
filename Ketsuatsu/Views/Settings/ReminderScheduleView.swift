@@ -33,6 +33,8 @@ struct ReminderScheduleView: View {
         List {
             if !store.isAuthorized {
                 authorizationSection
+            } else if store.failedNotificationCount > 0 {
+                registrationFailureSection
             }
 
             enabledSection
@@ -100,6 +102,26 @@ struct ReminderScheduleView: View {
                     }
                     .font(.callout)
                 }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    // MARK: - 登録できなかった通知
+
+    private var registrationFailureSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("一部の通知を登録できませんでした", systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.categoryHigh)
+                Text("\(store.failedNotificationCount) 件の通知が届かない状態です。次にアプリを開いたときにも、自動で登録し直します。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("いま登録し直す") {
+                    Task { await store.synchronize() }
+                }
+                .font(.callout)
             }
             .padding(.vertical, 4)
         }

@@ -38,14 +38,14 @@ Team は Yutarou Nagano（`JS7SYSHC3S`）、署名は Automatic に設定済み�
 
 ### 1-4. 広告（Unity LevelPlay）について
 
-画面上部にバナー広告を表示します。初回起動時に同意画面と ATT を表示し、終わってから広告 SDK を起動します（仕様書 1-5）。
+画面上部にバナー広告を表示します。初回起動時に同意画面と ATT を表示し、終わってから広告 SDK を起動します（仕様書 1-5）。ATT が未決定の間は起動せず、前面に戻るたびに ATT からやり直します。
 
 | 項目 | 値 |
 | --- | --- |
 | App Key | `Info.plist` の `LevelPlayAppKey` |
 | バナーの広告ユニット ID | `Info.plist` の `LevelPlayBannerAdUnitID` |
 | SDK | Unity LevelPlay（`LevelPlay-Swift-Package`）＋ Unity Ads アダプタ（Swift Package） |
-| 同意と ATT | `Ketsuatsu/Services/Ads/PrivacyConsentManager.swift`、画面は `Ketsuatsu/Views/Ads/AdConsentView.swift` |
+| 同意と ATT | `Ketsuatsu/Services/Ads/PrivacyConsentManager.swift`（順番は `ConsentFlow.swift`、判断は `ConsentPolicy.swift`）、画面は `Ketsuatsu/Views/Ads/AdConsentView.swift` |
 
 > **⚠️ Debug ビルドでも本番の広告ユニットにリクエストが飛びます。** ビルド構成で広告を出し分けていません（仕様書 1-6）。
 > 動作確認は、LevelPlay 管理画面の **Test devices** に登録した端末でだけ行い、表示された広告には絶対に触れないでください。
@@ -76,24 +76,23 @@ File → Packages → Resolve Package Versions を実行してください。
 3. **ビルドとテスト**: ⌘B でビルド、⌘U でテスト（`EntryMilestoneTrackerTests` を含む）。LevelPlay と一緒にリンクして警告・エラーが出ないことを確認する。
 4. **DebugView**: `FIREBASE_ANALYTICS.md` の確認表どおりにイベントが出ることを確認する。
 5. **App のプライバシー**: `store-listing.md` の表に合わせて「おおよその位置情報（アナリティクス）」を追加し、Firebase の案内と照合する。
-6. **プライバシーポリシー**: 更新した `privacy-policy.md`（6. アクセス解析について）を公開ページに反映する。
+6. **プライバシーポリシー**: 更新した `docs/PRIVACY_POLICY.md`（6. アクセス解析について）を公開ページに反映する。
 
 ## 2. ★ プライバシーポリシーとサポートページの公開
 
 App Store Connect では **プライバシーポリシー URL とサポート URL が必須**です。HealthKit を使うアプリは特にプライバシーポリシーが厳しく見られます。
 
-YutarouLabs のアプリは `yutaroulabs.com` に公開します（仕様書 2-4）。サポートは `https://yutaroulabs.com/support/ketsuatsu/`、プライバシーポリシーも `yutaroulabs.com` 配下です。原本はこのフォルダの `privacy-policy.md` と `support.md` です。
+YutarouLabs のアプリは `yutaroulabs.com` に公開します（仕様書 2-4）。サポートは `https://yutaroulabs.com/support/ketsuatsu-record/`、プライバシーポリシーは `https://yutaroulabs.com/privacy/ketsuatsu-record/` です。原本は `docs/PRIVACY_POLICY.md` と、このフォルダの `support.md` です。
 
 以下の GitHub Pages の手順は、`yutaroulabs.com` で公開できないときの予備です。
 
 このリポジトリの GitHub Pages で公開するのが手軽です。
 
-1. `AppStoreAssets/privacy-policy.md` と `AppStoreAssets/support.md` の末尾にある `<ご連絡先メールアドレスを記入してください>` を実際のアドレスに書き換える
-2. GitHub のリポジトリ → Settings → Pages → Source を `main` ブランチ、フォルダを `/ (root)` に設定
-3. 数分後に次の URL で公開されます
+1. GitHub のリポジトリ → Settings → Pages → Source を `main` ブランチ、フォルダを `/ (root)` に設定
+2. 数分後に次の URL で公開されます
 
 ```
-https://<ユーザー名>.github.io/ketsuatsu/AppStoreAssets/privacy-policy
+https://<ユーザー名>.github.io/ketsuatsu/docs/PRIVACY_POLICY
 https://<ユーザー名>.github.io/ketsuatsu/AppStoreAssets/support
 ```
 
@@ -158,7 +157,7 @@ Organizer → Distribute App → App Store Connect → Upload
 共通の項目は仕様書 Part 6 をすべて埋めてください。本アプリで特に確認すること：
 
 - [ ] 作業ブランチを `main` へマージし、Archive 元のコミットを `App-Store-登録情報.md` に記録した（仕様書 2-10・2-17）
-- [ ] CI（`iOS build`）が緑である
+- [ ] 提出するコミットで、手元の Mac の ⌘B・⌘U か Xcode Cloud のどちらかが通った（GitHub の `ios.yml` は動かさない。仕様書 2-14）
 - [ ] Bundle ID が App Store Connect に登録済みの値と一致している（変更はしない）
 - [ ] Build 番号がアップロード済みの値と重複していない
 - [ ] 同意画面で **どちらを選んでも ATT が表示される** ことを実機で確認した（アプリを削除して入れ直して 2 回試す）

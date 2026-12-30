@@ -45,6 +45,15 @@ struct HomeView: View {
             }
             .background(Theme.pageBackground)
             .navigationTitle("うちの血圧記録")
+            .toolbar {
+                // 使い方の入口（仕様書 2-25）。公式サイトのサポートのページをブラウザで開く。
+                ToolbarItem(placement: .topBarTrailing) {
+                    Link(destination: YutarouAppsConfig.supportURL) {
+                        Image(systemName: "questionmark.circle")
+                    }
+                    .accessibilityLabel("使い方")
+                }
+            }
         }
         .addRecordFlow(route: $route, defaultArm: settings.defaultArm)
         .overlay {

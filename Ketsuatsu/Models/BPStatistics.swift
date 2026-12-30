@@ -89,12 +89,20 @@ struct BPStatistics: Equatable, Sendable {
 
 /// ならした 1 点ぶんの値。グラフの折れ線に使う。
 struct AveragePoint: Identifiable, Equatable, Sendable {
-    var id: Date { date }
+    /// 同じ日時の測定が 2 件あっても重ならないように、日時と順番で見分ける（監査 Fe6064048e0）。
+    struct ID: Hashable, Sendable {
+        var date: Date
+        var sequence: Int
+    }
+
+    var id: ID { ID(date: date, sequence: sequence) }
     var date: Date
     var systolic: Double
     var diastolic: Double
     var pulse: Double?
     var count: Int
+    /// 同じ日時の点の中での順番。ならした点では日時が重ならないので、いつも 0。
+    var sequence = 0
 }
 
 /// 平均をまとめる単位。期間が長いときに点が多くなりすぎないよう切り替える。
@@ -133,6 +141,23 @@ enum AggregationUnit: String, CaseIterable, Sendable {
 }
 
 enum BPAggregator {
+    /// 測定 1 回ごとの点を、渡された順で返す。
+    static func rawPoints<M: BPMeasurement>(_ measurements: [M]) -> [AveragePoint] {
+        var counts: [Date: Int] = [:]
+        return measurements.map { measurement in
+            let sequence = counts[measurement.measuredAt, default: 0]
+            counts[measurement.measuredAt] = sequence + 1
+            return AveragePoint(
+                date: measurement.measuredAt,
+                systolic: Double(measurement.systolic),
+                diastolic: Double(measurement.diastolic),
+                pulse: measurement.pulse.map(Double.init),
+                count: 1,
+                sequence: sequence
+            )
+        }
+    }
+
     /// 日ごとの平均値を古い順で返す。
     static func dailyAverages<M: BPMeasurement>(
         _ measurements: [M],

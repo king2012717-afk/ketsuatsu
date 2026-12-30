@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(ReminderStore.self) private var reminders
     @Environment(PrivacyConsentManager.self) private var consent
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
 
     @Query private var records: [BPRecord]
 
@@ -16,6 +17,15 @@ struct SettingsView: View {
     @State private var exportedFile: ExportedFile?
     /// 書き出す前に、健康情報を含むことを知らせる（仕様書 2-19）。
     @State private var showsExportNotice = false
+    /// ヘルスケアへの血圧の書き込みが許可されているか。画面を開いたとき・前面に戻ったときに取り直す。
+    @State private var canWriteToHealthKit = false
+    /// ヘルスケアの許可を確認している途中か（答える前に「許可されていません」と出さないため）。
+    @State private var isRequestingHealthKit = false
+
+    @StateObject private var recommendations = YutarouRecommendedAppsViewModel(
+        currentAppID: YutarouAppsConfig.currentAppID,
+        currentCategory: YutarouAppsConfig.currentCategory
+    )
 
     private struct AlertMessage: Identifiable {
         let id = UUID()
@@ -33,6 +43,14 @@ struct SettingsView: View {
 
         NavigationStack {
             Form {
+                // 使い方の入口は、設定のいちばん上に置く（仕様書 2-25）。
+                Section {
+                    Link(destination: YutarouAppsConfig.supportURL) {
+                        Label("使い方・よくある質問", systemImage: "questionmark.circle")
+                    }
+                    .accessibilityHint("公式サイトをブラウザで開きます")
+                }
+
                 Section {
                     Picker("判定の基準", selection: $settings.standard) {
                         ForEach(BPStandard.allCases) { standard in
@@ -92,10 +110,7 @@ struct SettingsView: View {
 
                 adsSection
 
-                YutarouLabsRecommendedApps(
-                    currentAppID: YutarouAppsConfig.currentAppID,
-                    currentCategory: YutarouAppsConfig.currentCategory
-                )
+                YutarouLabsRecommendedApps(viewModel: recommendations)
 
                 Section {
                     HStack(spacing: 14) {
@@ -117,6 +132,10 @@ struct SettingsView: View {
             }
             .navigationTitle("設定")
             .disabled(isWorking)
+            .onAppear { refresh() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { refresh() }
+            }
             .alert(
                 message?.title ?? "",
                 isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } }),
@@ -159,8 +178,22 @@ struct SettingsView: View {
                 Toggle("記録をヘルスケアへ書き出す", isOn: $settings.healthKitSyncEnabled)
                     .onChange(of: settings.healthKitSyncEnabled) { _, isEnabled in
                         guard isEnabled else { return }
+                        isRequestingHealthKit = true
                         Task { await enableHealthKit() }
                     }
+
+                // あとから許可を外したときに、書き出されていないことが分かるようにする（監査 F6ada36c563）。
+                if settings.healthKitSyncEnabled, !canWriteToHealthKit, !isRequestingHealthKit {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("ヘルスケアへの書き込みが許可されていません", systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.categoryHigh)
+                        Text("記録はヘルスケアへ書き出されていません。\(Self.healthKitPermissionGuide)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
 
                 Button {
                     Task { await importFromHealthKit() }
@@ -235,9 +268,28 @@ struct SettingsView: View {
 
     // MARK: - 操作
 
+    private static let healthKitPermissionGuide =
+        "「設定」App →「プライバシーとセキュリティ」→「ヘルスケア」→「うちの血圧記録」で、血圧（上と下の両方）の書き込みを許可してください。"
+
+    /// 画面を開いたとき・前面に戻ったときに、許可の状態を取り直し、まだ取れていないおすすめを読み込む。
+    private func refresh() {
+        canWriteToHealthKit = HealthKitService.shared.canWrite
+        Task { await recommendations.loadIfNeeded() }
+    }
+
     private func enableHealthKit() async {
+        defer { isRequestingHealthKit = false }
         do {
             try await HealthKitService.shared.requestAuthorization()
+            // 許可しなくてもエラーにはならないので、書き込めるかを確かめる（監査 F6ada36c563）。
+            canWriteToHealthKit = HealthKitService.shared.canWrite
+            if !canWriteToHealthKit {
+                settings.healthKitSyncEnabled = false
+                message = AlertMessage(
+                    title: "ヘルスケアへ書き出せません",
+                    body: "血圧の書き込みが許可されていないため、連携をオフにしました。\(Self.healthKitPermissionGuide)そのあとで、もう一度オンにしてください。"
+                )
+            }
         } catch {
             settings.healthKitSyncEnabled = false
             message = AlertMessage(title: "連携できませんでした", body: error.localizedDescription)
@@ -249,6 +301,7 @@ struct SettingsView: View {
         defer { isWorking = false }
         do {
             try await HealthKitService.shared.requestAuthorization()
+            canWriteToHealthKit = HealthKitService.shared.canWrite
             let since = Calendar.current.date(byAdding: .year, value: -1, to: Date()) ?? Date.distantPast
             let summary = try await RecordService.importFromHealthKit(
                 context: modelContext,
@@ -267,8 +320,15 @@ struct SettingsView: View {
     private func exportPending() async {
         isWorking = true
         defer { isWorking = false }
-        let count = await RecordService.exportPendingToHealthKit(context: modelContext, settings: settings)
-        message = AlertMessage(title: "書き出しが完了しました", body: "\(count) 件をヘルスケアへ送りました。")
+        let summary = await RecordService.exportPendingToHealthKit(context: modelContext, settings: settings)
+        if summary.failed > 0 {
+            message = AlertMessage(
+                title: "書き出せなかった記録があります",
+                body: "\(summary.exported) 件をヘルスケアへ送りました。\(summary.failed) 件は書き出せませんでした。ヘルスケアの書き込みの許可と iPhone の空き容量を確認してから、もう一度書き出してください。"
+            )
+        } else {
+            message = AlertMessage(title: "書き出しが完了しました", body: "\(summary.exported) 件をヘルスケアへ送りました。")
+        }
     }
 
     private func exportCSV() {
@@ -283,10 +343,9 @@ struct SettingsView: View {
     private func deleteAll() {
         Task {
             isWorking = true
-            let saved = await RecordService.deleteAll(context: modelContext)
+            let outcome = await RecordService.deleteAll(context: modelContext)
             isWorking = false
-            if !saved {
-                let failure = SaveFailureMessage.deleteAll
+            if let failure = outcome.failureMessage(notSaved: .deleteAll) {
                 message = AlertMessage(title: failure.title, body: failure.message)
             }
         }

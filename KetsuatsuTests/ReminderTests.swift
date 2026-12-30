@@ -251,6 +251,21 @@ final class ReminderTests: XCTestCase {
         }
     }
 
+    /// 夏時間に切り替わる日も、時計の同じ時刻を次の通知として返す（2027/3/14 のニューヨーク）。
+    func testNextTriggerKeepsClockTimeAcrossDaylightSaving() throws {
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let evening = try XCTUnwrap(newYork.date(from: DateComponents(year: 2027, month: 3, day: 13, hour: 20)))
+        let schedule = makeSchedule(uniform: [ReminderTime(hour: 7)])
+
+        let next = try XCTUnwrap(schedule.nextTriggerDate(after: evening, calendar: newYork))
+
+        XCTAssertEqual(newYork.component(.day, from: next), 14)
+        XCTAssertEqual(newYork.component(.hour, from: next), 7)
+        XCTAssertEqual(newYork.component(.minute, from: next), 0)
+        XCTAssertEqual(next.timeIntervalSince(evening), 10 * 3600, "その夜は 1 時間短い")
+    }
+
     func testIdentifiersUseAppPrefix() {
         let requests = ReminderStore.makeRequests(for: makeSchedule(uniform: ReminderPreset.threeTimesDaily.times))
 

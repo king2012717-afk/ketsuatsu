@@ -77,6 +77,10 @@ final class BPRecord {
     }
 
     func touch() { updatedAt = Date() }
+
+    /// すでに削除された記録か。消えた記録の値を読むとアプリが終了することがあるので、
+    /// ほかの処理を待ったあとで使うときは、先に確かめる。
+    var isGone: Bool { isDeleted || modelContext == nil }
 }
 
 extension BPRecord: BPMeasurement {}

@@ -21,15 +21,16 @@ struct KetsuatsuApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if store.isPersistent {
+                if let container = store.container {
                     RootView()
                         .task {
                             // 計測開始時点の基準値を、データを開いた直後に記録する（仕様書 4-7）。
                             // ストアを開けなかったときは記録しない（既存の記録が 0 件に見えて、誤った値になるため）。
-                            RecordService.establishAnalyticsBaseline(context: store.container.mainContext)
+                            RecordService.establishAnalyticsBaseline(context: container.mainContext)
                             await reminders.installDefaultsIfNeeded()
                             // 通知の登録し直しは、前面に出るたびに RootView が行う（起動時を含む。仕様書 2-18）。
                         }
+                        .modelContainer(container)
                 } else {
                     // 記録の入力・広告・計測の完了イベントは、ここでは一切動かさない。
                     StoreUnavailableView(detail: store.failureDescription) { store.retry() }
@@ -39,7 +40,6 @@ struct KetsuatsuApp: App {
             .environment(reminders)
             .environment(consent)
             .tint(Theme.brand)
-            .modelContainer(store.container)
         }
     }
 }

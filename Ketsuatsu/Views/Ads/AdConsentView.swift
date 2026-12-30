@@ -34,6 +34,7 @@ struct AdConsentView: View {
                 .padding(.horizontal, 24)
             }
 
+            // 2 つの選択肢は同じ見た目にし、片方へ誘導しない（仕様書 1-14）。
             VStack(spacing: 12) {
                 Button {
                     Task { await consent.select(.personalized) }
@@ -47,7 +48,7 @@ struct AdConsentView: View {
                 } label: {
                     Text("興味に合わせない広告にする")
                 }
-                .buttonStyle(.brandSecondary)
+                .buttonStyle(.brand)
 
                 Text("選んだ内容は、あとから 設定 →「広告」で変えられます。")
                     .font(.caption)

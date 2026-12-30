@@ -22,7 +22,7 @@ struct RecordEditView: View {
     @FocusState private var focus: RecordFormSections.Field?
     @State private var showsRecognizedText = false
     @State private var isSaving = false
-    /// 端末に保存できなかったときに出す知らせ。OK で画面を閉じる。
+    /// 端末に保存できなかったときに出す知らせ。保存の失敗では、入力した内容を残してこの画面に戻る。
     @State private var saveFailure: SaveFailureMessage?
 
     init(mode: Mode, ocrResult: BPParseResult? = nil, recognizedLines: [String] = []) {
@@ -33,7 +33,9 @@ struct RecordEditView: View {
         case .create(let draft):
             _draft = State(initialValue: draft)
         case .edit(let record):
-            _draft = State(initialValue: BPDraft(record: record))
+            // 削除した直後（ヘルスケアのサンプルを消している間）にも、親の画面の更新でここが呼ばれる。
+            // 消えた記録の値を読むと落ちることがあるので、読まない。
+            _draft = State(initialValue: record.isGone ? BPDraft() : BPDraft(record: record))
         }
     }
 
@@ -60,7 +62,7 @@ struct RecordEditView: View {
                     Button("キャンセル") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: save)
+                    Button("保存") { save() }
                         .disabled(!draft.isValid || isSaving)
                         .fontWeight(.semibold)
                 }
@@ -76,8 +78,14 @@ struct RecordEditView: View {
                 saveFailure?.title ?? "",
                 isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } }),
                 presenting: saveFailure
-            ) { _ in
-                Button("OK") { dismiss() }
+            ) { failure in
+                switch failure {
+                case .create, .edit:
+                    Button("もう一度保存") { save(afterAlert: true) }
+                    Button("入力に戻る", role: .cancel) {}
+                default:
+                    Button("OK") { dismiss() }
+                }
             } message: { failure in
                 Text(failure.message)
             }
@@ -156,38 +164,46 @@ struct RecordEditView: View {
 
     // MARK: - 操作
 
-    private func save() {
+    /// - Parameter afterAlert: 知らせの「もう一度保存」から呼んだか。知らせが閉じる途中で次の知らせを出すと
+    ///   表示されないので、閉じるのを待ってから保存する（仕様書 2-23）。
+    private func save(afterAlert: Bool = false) {
         guard draft.isValid, !isSaving else { return }
         isSaving = true
         Task {
-            switch mode {
-            case .create:
-                let result = await RecordService.create(from: draft, reading: ocrResult, context: modelContext, settings: settings)
-                if let result, !result.persisted {
-                    isSaving = false
-                    saveFailure = .create
-                    return
-                }
-            case .edit(let record):
-                let saved = await RecordService.update(record, with: draft, context: modelContext, settings: settings)
-                if !saved {
-                    isSaving = false
-                    saveFailure = .edit
-                    return
-                }
+            if afterAlert { try? await Task.sleep(for: SaveFailureMessage.alertDismissalDelay) }
+            let failure = await saveDraft()
+            // 保存できたら isSaving は true のままにする。画面が閉じる途中の連打で、同じ記録を 2 件作らないため（監査 Fd30c16fcca）。
+            if let failure {
+                isSaving = false
+                saveFailure = failure
+            } else {
+                dismiss()
             }
-            isSaving = false
-            dismiss()
+        }
+    }
+
+    /// 入力した内容を保存する。保存できなかったときは、出す知らせを返す。
+    private func saveDraft() async -> SaveFailureMessage? {
+        switch mode {
+        case .create:
+            let result = await RecordService.create(from: draft, reading: ocrResult, context: modelContext, settings: settings)
+            return result?.persisted == true ? nil : .create
+        case .edit(let record):
+            let saved = await RecordService.update(record, with: draft, context: modelContext, settings: settings)
+            return saved ? nil : .edit
         }
     }
 
     private func delete() {
-        guard case .edit(let record) = mode else { return }
+        guard case .edit(let record) = mode, !isSaving else { return }
+        isSaving = true
         Task {
-            if await RecordService.delete(record, context: modelContext) {
-                dismiss()
+            // 削除のあとは、知らせを出したときも必ず画面を閉じるので、isSaving は true のままにする（監査 Fd30c16fcca）。
+            let outcome = await RecordService.delete(record, context: modelContext)
+            if let failure = outcome.failureMessage(notSaved: .delete) {
+                saveFailure = failure
             } else {
-                saveFailure = .delete
+                dismiss()
             }
         }
     }

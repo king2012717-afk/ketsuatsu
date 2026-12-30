@@ -53,6 +53,12 @@ final class CSVExporterTests: XCTestCase {
         XCTAssertEqual(CSVExporter.escape("改行\nあり"), "\"改行\nあり\"")
     }
 
+    /// Swift が 1 文字として扱う CR+LF でも、引用符で囲む（監査 F3d72d9abaa）。
+    func testEscapesCarriageReturnLineFeed() {
+        XCTAssertEqual(CSVExporter.escape("a\r\nb"), "\"a\r\nb\"")
+        XCTAssertEqual(CSVExporter.escape("a\rb"), "\"a\rb\"")
+    }
+
     func testNoteWithCommaIsQuoted() {
         let record = BPRecord(
             measuredAt: date(day: 1, hour: 7),

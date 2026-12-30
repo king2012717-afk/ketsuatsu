@@ -107,6 +107,21 @@ final class BPStatisticsTests: XCTestCase {
         XCTAssertLessThan(averages[0].date, averages[1].date, "古い順に並ぶ")
     }
 
+    /// 同じ日時の測定が 2 件あっても、点の id が重ならない（監査 Fe6064048e0）。
+    func testRawPointsHaveUniqueIDsForSameDate() {
+        let samples = [
+            sample(day: 1, hour: 7, systolic: 120, diastolic: 80),
+            sample(day: 1, hour: 7, systolic: 130, diastolic: 85),
+            sample(day: 2, hour: 7, systolic: 125, diastolic: 82)
+        ]
+
+        let points = BPAggregator.rawPoints(samples)
+
+        XCTAssertEqual(points.map(\.systolic), [120, 130, 125])
+        XCTAssertEqual(Set(points.map(\.id)).count, 3)
+        XCTAssertEqual(points.map(\.id), BPAggregator.rawPoints(samples).map(\.id), "描き直しても id は変わらない")
+    }
+
     func testFilterByPeriod() {
         let now = date(10, hour: 12)
         let samples = [
