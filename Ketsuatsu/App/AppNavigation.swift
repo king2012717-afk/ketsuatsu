@@ -12,4 +12,18 @@ final class AppNavigation {
     func showHome() {
         homeRequest += 1
     }
+
+    /// 「使い方・よくある質問」を開いている数。
+    private var openManualCount = 0
+
+    /// 「使い方・よくある質問」を開いているか。開いている間は、上部のバナーを作らない（仕様書 1-7）。
+    var isManualOpen: Bool { openManualCount > 0 }
+
+    func manualDidOpen() {
+        openManualCount += 1
+    }
+
+    func manualDidClose() {
+        openManualCount = max(0, openManualCount - 1)
+    }
 }

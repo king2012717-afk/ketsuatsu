@@ -34,6 +34,8 @@ struct RootView: View {
             Task { await consent.resumeIfConsented() }
             // 起動時・前面復帰時に通知を登録し直す（仕様書 2-18）。
             Task { await reminders.refreshForForeground() }
+            // 使い方・よくある質問を、1日1回まで公式サイトから読み直す（仕様書 2-25）。
+            Task { await ManualLibrary.shared.refreshIfNeeded() }
         }
         // タイムゾーンが変わったら通知を登録し直す。
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in

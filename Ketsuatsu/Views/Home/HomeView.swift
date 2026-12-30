@@ -13,6 +13,8 @@ struct HomeView: View {
 
     @State private var route: AddRecordRoute?
     @State private var showsPhotoSourceDialog = false
+    /// 「使い方・よくある質問」を開くとき。
+    @State private var helpRequest: HelpRequest?
 
     private var recentSamples: [BPSample] {
         BPAggregator.filter(records.map(\.sample), days: 7)
@@ -46,9 +48,11 @@ struct HomeView: View {
             .background(Theme.pageBackground)
             .navigationTitle("うちの血圧記録")
             .toolbar {
-                // 使い方の入口（仕様書 2-25）。公式サイトのサポートのページをブラウザで開く。
+                // 使い方の入口（仕様書 2-25）。アプリの中の画面を開く。
                 ToolbarItem(placement: .topBarTrailing) {
-                    Link(destination: YutarouAppsConfig.supportURL) {
+                    Button {
+                        helpRequest = HelpRequest()
+                    } label: {
                         Image(systemName: "questionmark.circle")
                     }
                     .accessibilityLabel("使い方")
@@ -56,6 +60,9 @@ struct HomeView: View {
             }
         }
         .addRecordFlow(route: $route, defaultArm: settings.defaultArm)
+        .sheet(item: $helpRequest) { request in
+            ManualView(initialSectionID: request.sectionID)
+        }
         .overlay {
             if showsPhotoSourceDialog {
                 PhotoSourceDialog(
@@ -148,6 +155,10 @@ struct HomeView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            Button("はじめ方を見る") {
+                helpRequest = HelpRequest(sectionID: "start")
+            }
+            .font(.subheadline.weight(.semibold))
         }
         .padding(28)
         .cardStyle(padding: 0, alignment: .center)

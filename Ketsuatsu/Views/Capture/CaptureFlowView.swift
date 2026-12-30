@@ -162,6 +162,8 @@ private struct FailureView: View {
     var onClose: () -> Void
     var retry: () -> Void
 
+    @State private var helpRequest: HelpRequest?
+
     var body: some View {
         NavigationStack {
             ContentUnavailableView {
@@ -171,12 +173,18 @@ private struct FailureView: View {
             } actions: {
                 Button("もう一度撮影する", action: retry)
                     .buttonStyle(.borderedProminent)
+                Button("困ったときの使い方を見る") {
+                    helpRequest = HelpRequest(sectionID: "trouble")
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("閉じる", action: onClose)
                 }
             }
+        }
+        .sheet(item: $helpRequest) { request in
+            ManualView(initialSectionID: request.sectionID)
         }
     }
 }

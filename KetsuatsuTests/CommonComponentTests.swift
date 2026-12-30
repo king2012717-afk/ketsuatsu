@@ -71,8 +71,22 @@ final class CommonComponentTests: XCTestCase {
         XCTAssertEqual(events[1].parameters as? [String: String], ["action": "blood_pressure_entry"])
     }
 
-    /// 使い方の入口が開くページ（仕様書 2-25）。
+    /// 「使い方・よくある質問」の「お問い合わせ」が開くページ（仕様書 2-25）。
     func testSupportURL() {
         XCTAssertEqual(YutarouAppsConfig.supportURL.absoluteString, "https://yutaroulabs.com/support/ketsuatsu-record/")
+    }
+
+    /// 「使い方・よくある質問」を開いている間だけ、バナーを作らない（仕様書 1-7）。
+    @MainActor
+    func testManualHidesBannerWhileOpen() {
+        let navigation = AppNavigation()
+        XCTAssertFalse(navigation.isManualOpen)
+        navigation.manualDidOpen()
+        XCTAssertTrue(navigation.isManualOpen)
+        navigation.manualDidClose()
+        XCTAssertFalse(navigation.isManualOpen)
+        navigation.manualDidClose()
+        navigation.manualDidOpen()
+        XCTAssertTrue(navigation.isManualOpen, "余分に閉じても、次に開いたときは隠す")
     }
 }
