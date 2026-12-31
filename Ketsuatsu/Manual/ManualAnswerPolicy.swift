@@ -46,20 +46,21 @@ enum ManualAnswerer {
 
         let instructions = ManualAnswerPolicy.answerInstructions + "\n" + ManualAnswerPolicy.answerRules
         let prompt = ManualAnswerPolicy.answerPrompt(question: question, sections: candidates)
+        let related = ManualAnswerPolicy.related(candidates, to: question)
         let first = ManualAnswerPolicy.verdict(on: try await model.answer(instructions: instructions, prompt: prompt),
-                                               candidates: candidates)
+                                               candidates: candidates, question: question)
         if case .accepted(let answer) = first { return .answered(answer) }
         // AI が答えられないと言い、「言葉で探す」でも見つからない：使い方の質問ではない
-        if first == .declined, found.isEmpty { return nil }
+        if first == .declined, found.isEmpty, related.isEmpty { return nil }
         try Task.checkCancellation()
 
-        // 作り直しは1回だけ。確かめる基準は変えない
+        // 作り直しは1回だけ。確かめる基準は同じ
         let second = ManualAnswerPolicy.verdict(
             on: try await model.answer(instructions: instructions, prompt: prompt + "\n\n" + ManualAnswerPolicy.retryNote(for: first)),
-            candidates: candidates)
+            candidates: candidates, question: question)
         if case .accepted(let answer) = second { return .answered(answer) }
 
-        let nearby = ManualAnswerPolicy.merged([found, first.sources, second.sources])
+        let nearby = ManualAnswerPolicy.merged([ManualAnswerPolicy.withoutHelp(found + first.sources + second.sources + related)])
         return nearby.isEmpty ? nil : .nearby(nearby)
     }
 }
@@ -233,7 +234,7 @@ enum ManualAnswerPolicy {
         }
     }
 
-    // MARK: - 取りこぼしを減らす（2026-12-31。確かめる基準は変えない）
+    // MARK: - 取りこぼしを減らす（2026-12-31。元の確かめは緩めない）
 
     static let selectionRules = """
         質問と言葉が違っていても、意味が近い節を選んでください。
@@ -242,7 +243,8 @@ enum ManualAnswerPolicy {
     static let answerRules = """
         手順は、最初に開く画面から、説明に書かれた順番のまま、途中を省かずに書いてください。
         質問と言葉が違っていても、同じ意味のことが説明にあれば答えてください。
-        「できない」「その機能はない」と説明にあるときは、そのことを答えてください。
+        「できない」「その機能はない」と説明にあるときは、そのことを最初に答えてください。
+        手順は、最後まで見る・確認の画面で決める、のような最後の操作まで書いてください。
         id は、答えの文には書かないでください。
         """
 
@@ -262,7 +264,7 @@ enum ManualAnswerPolicy {
         let both = (0..<maximumSections).flatMap { index in
             [selected, found].compactMap { $0.indices.contains(index) ? $0[index] : nil }
         }
-        return both.isEmpty ? relatedSections(to: question, in: sections) : merged([both])
+        return both.isEmpty ? relatedSections(to: question, in: sections) : merged([withoutHelp(both)])
     }
 
     /// 重なりを除いて、前から最大3件
@@ -327,14 +329,132 @@ enum ManualAnswerPolicy {
     }
 
     /// `answer(from:candidates:)` の確かめに通ったものだけを `accepted` にする
-    static func verdict(on raw: ManualRawAnswer, candidates: [ManualFeed.Section]) -> Verdict {
+    static func verdict(on raw: ManualRawAnswer, candidates: [ManualFeed.Section], question: String) -> Verdict {
         var raw = raw
         raw.text = cleaned(raw.text)
-        let sources = existingSections(ids: raw.sectionIDs, in: candidates)
-        if !showsID(raw.text, sources: sources), let answer = answer(from: raw, candidates: candidates) { return .accepted(answer) }
+        var sources = existingSections(ids: raw.sectionIDs, in: candidates)
+        if sources.isEmpty, let id = sourceID(for: raw.text, in: candidates) {
+            raw.sectionIDs = [id]
+            sources = existingSections(ids: [id], in: candidates)
+        }
+        if !showsID(raw.text, sources: sources), isConsistent(raw.text, question: question, in: sources),
+           let answer = answer(from: raw, candidates: candidates) { return .accepted(answer) }
         let hasLetters = ManualSearch.normalized(raw.text).contains(where: \.isLetter)
         guard raw.isAnswered, hasLetters, !refusals.contains(where: raw.text.contains) else { return .declined }
         return .blocked(sources: sources)
+    }
+
+    // MARK: 文ごとの確かめ（2026-12-31。確かめる基準を足した）
+
+    /// 画面の名前だけ合っていて中身が違う答え（「つづきから」を選ぶと盤面が消える、など）を止める。
+    /// - 「」の数が合わない
+    /// - 1 文に出てくる漢字・カタカナ・英字の言葉と数字が、根拠の節の続いた数文の中にそろっていない
+    ///   （別の段落をつないだ手順・本文に無い言葉）。「」が多い文は、手順をまとめているので広く見る
+    /// - 「X」を押すと Y：X の出てくる文と次の文に、Y の言葉がそろっていない
+    /// 日本語でない答えは見ない
+    static func isConsistent(_ text: String, question: String, in sections: [ManualFeed.Section]) -> Bool {
+        guard text.filter({ $0 == "「" }).count == text.filter({ $0 == "」" }).count else { return false }
+        guard text.range(of: "[ぁ-んァ-ヺ]", options: .regularExpression) != nil else { return true }
+        let sources = sections.map { (title: plainText($0.title), lines: sentences(in: $0.body)) }
+        let asked = plainText(question)
+
+        return sentences(in: text).allSatisfy { sentence in
+            let words = Set(contentWords(in: sentence)).subtracting(operationWords)
+            let names = sentence.filter { $0 == "「" }.count
+            let isWritten = words.isEmpty || sources.contains { source in
+                windows(of: source.lines, length: max(2, names + 1)).contains { window in
+                    let written = source.title + "\n" + asked + "\n" + window
+                    return words.allSatisfy { isWord($0, in: written) }
+                }
+            }
+            guard isWritten else { return false }
+
+            guard let (name, result) = operation(in: sentence) else { return true }
+            let results = contentWords(in: result).filter { $0 != "場合" && $0 != "時" }
+            return sources.contains { source in
+                source.lines.indices.contains { index in
+                    guard source.lines[index].contains(name) else { return false }
+                    let written = source.lines[index..<min(index + 2, source.lines.count)].joined(separator: "\n")
+                    return results.allSatisfy { isWord($0, in: written) }
+                }
+            }
+        }
+    }
+
+    /// 操作の説明のどこにでも出てくるので、離れていても気にしない言葉
+    private static let operationWords: Set<String> = [
+        "場合", "時", "方法", "必要", "確認", "選択", "後", "次", "前", "中", "上", "下", "右", "左", "対象", "内容",
+        "押", "出", "開", "使", "入", "選", "行", "見", "書", "続", "表示", "操作", "手順", "画面", "質問", "可能", "際",
+        "自分", "最後", "最初", "機能", "説明", "入力", "作成", "iphone", "アプリ", "タブ", "ボタン", "タップ",
+    ]
+
+    private static func plainText(_ text: String) -> String {
+        text.replacingOccurrences(of: "**", with: "").precomposedStringWithCompatibilityMapping.lowercased()
+    }
+
+    private static func sentences(in text: String) -> [String] {
+        plainText(text).components(separatedBy: CharacterSet(charactersIn: "。\n"))
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    /// 続いた `length` 文ずつ
+    private static func windows(of lines: [String], length: Int) -> [String] {
+        lines.indices.map { lines[$0..<min($0 + length, lines.count)].joined(separator: "\n") }
+    }
+
+    /// 続いた漢字、2 文字以上続いたカタカナ・英字、数字
+    private static func contentWords(in text: String) -> [String] {
+        captures("([\\u4E00-\\u9FFF々]+|[ァ-ヺー]{2,}|[a-z]{2,}|[0-9]+)", in: text).map { $0[0] }
+    }
+
+    /// 本文にある言葉か。続いた漢字は、2 文字以上に分けたどれもが本文にあればよい（「時間広告」は「時間」と「広告」）。
+    /// 最後の 1 文字は、操作の言葉でもよい（「24時間使えます」の「使」）
+    private static func isWord(_ word: String, in text: String) -> Bool {
+        if text.contains(word) { return true }
+        guard word.count >= 3, word.range(of: "^[\\u4E00-\\u9FFF々]", options: .regularExpression) != nil else { return false }
+        return (2..<word.count).contains { length in
+            let rest = String(word.dropFirst(length))
+            return text.contains(word.prefix(length)) && (rest.count == 1 && operationWords.contains(rest) || isWord(rest, in: text))
+        }
+    }
+
+    /// 「X」を押すと Y：X と Y
+    private static func operation(in sentence: String) -> (name: String, result: String)? {
+        captures("「([^「」]+)」を?(?:選ぶ|押す|開く|選択する|タップする)と、?(.+)$", in: sentence).first.map { ($0[0], $0[1]) }
+    }
+
+    private static func captures(_ pattern: String, in text: String) -> [[String]] {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+            (1..<match.numberOfRanges).compactMap { Range(match.range(at: $0), in: text).map { String(text[$0]) } }
+        }
+    }
+
+    /// AI が根拠の id を書き忘れたとき、答えの文がそのまま書いてある節を根拠にする。無ければ nil
+    static func sourceID(for text: String, in sections: [ManualFeed.Section]) -> String? {
+        guard text.contains(where: \.isLetter) else { return nil }
+        return sections.first { isConsistent(text, question: "", in: [$0]) }?.id
+    }
+
+    /// AI に渡した節のうち、質問の言葉（2 文字以上の漢字・カタカナ）を半分以上含むもの。
+    /// 「言葉で探す」で見つからない言い方でも、近い説明として出してよい節
+    static func related(_ sections: [ManualFeed.Section], to question: String) -> [ManualFeed.Section] {
+        let words = Set(contentWords(in: plainText(question)).filter {
+            $0.count >= 2 && !$0.hasPrefix("何") && $0.range(of: "^[a-z0-9]", options: .regularExpression) == nil
+        }).subtracting(["方法", "場合", "手順", "明日", "今日", "昨日", "天気"])
+        let total = words.reduce(0) { $0 + $1.count }
+        guard total > 0 else { return [] }
+        return sections.filter { section in
+            let text = plainText(([section.title, section.body] + section.phrases).joined(separator: "\n"))
+            return words.filter(text.contains).reduce(0) { $0 + $1.count } * 2 >= total
+        }
+    }
+
+    /// 使い方の画面そのものの説明は、質問の例文（「広告を消したい」など）を含むので、ほかの節があれば外す
+    static func withoutHelp(_ sections: [ManualFeed.Section]) -> [ManualFeed.Section] {
+        let help: Set<String> = ["help", "help-ai", "in-app-help", "manual-help"]
+        guard let first = sections.first, !help.contains(first.id) else { return sections }
+        return sections.filter { !help.contains($0.id) }
     }
 
     /// 「（説明 id: data）」のような、AI に渡した印の写しを除く。文の全体を囲む「」も外す

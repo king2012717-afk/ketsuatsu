@@ -373,7 +373,7 @@ final class ManualAnswerTests: XCTestCase {
         XCTAssertEqual(ManualAnswerPolicy.cleaned("「開始」を押し、次に「設定」を開いてから「終了」"), "「開始」を押し、次に「設定」を開いてから「終了」")
         for text in ["「開始」を押します。id: top", "top にあるとおり、「開始」を押します。"] {
             let raw = ManualRawAnswer(isAnswered: true, text: text, sectionIDs: ["top"])
-            XCTAssertEqual(ManualAnswerPolicy.verdict(on: raw, candidates: sampleSections), .blocked(sources: [sampleSections[0]]), text)
+            XCTAssertEqual(ManualAnswerPolicy.verdict(on: raw, candidates: sampleSections, question: ""), .blocked(sources: [sampleSections[0]]), text)
         }
     }
 
@@ -405,5 +405,43 @@ final class ManualAnswerTests: XCTestCase {
         quick.ask("広告を消したい", sections: sampleSections)
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(quick.phase, .answered(answer))
+    }
+
+    /// 画面の名前や言葉は本文にあっても、つなぎ方が違う答えは出さない（どれも 2026-12-31 に本物の AI が返した答え）
+    func testMisassembledAnswersAreNotConsistent() {
+        func check(_ body: String, _ text: String, _ question: String = "使い方は？") -> Bool {
+            ManualAnswerPolicy.isConsistent(text, question: question, in: [ManualFeed.Section(id: "a", title: "見出し", body: body)])
+        }
+        let resume = "1. 再開したいときは、ホームの「つづきから」を選びます。残せる途中の盤面は1つです。「破棄して始める」を選ぶと途中の盤面は消えます。残したいときは「つづきから遊ぶ」か「やめる」を選びます。"
+        XCTAssertFalse(check(resume, "「つづきから」を選ぶと途中の盤面は消えます。"))
+        XCTAssertTrue(check(resume, "「破棄して始める」を選ぶと途中の盤面は消えます。残したいときは「つづきから遊ぶ」か「やめる」を選びます。"))
+
+        let audit = "「新しく監査する」で、リポジトリを選びます。\n\nいちばん上の「次にやること」には、いまの段階で次にすることが出ます。\n\n始める前に見積もりが出ます。\n\n「監査を始める」を押すと、コードを取り込みます。"
+        XCTAssertFalse(check(audit, "次に「次にやること」のリストから、次のステップを選択します。"))
+        XCTAssertTrue(check(audit, "「新しく監査する」でリポジトリを選び、見積もりを確認して「監査を始める」を押します。"))
+
+        let swap = "「おねがいする」で、代わってほしい家事・相手を入れて送ります。\nポイントは多く出せません。\nお願いは、相手の端末のあそぶタブに出ます。"
+        XCTAssertFalse(check(swap, "使いやすい端末で「おねがいする」を選び、代わってほしい家事・相手を入れて送ります。"))
+
+        XCTAssertFalse(check("「設定アプリを開く」を押します。", "「設定」アプリを開く」を押します。"), "「」の数が合わない")
+        XCTAssertTrue(check("動画を最後まで見ると、そこから1時間バナー広告が非表示になります。", "動画を最後まで見ると1時間広告が非表示になります。"))
+        XCTAssertTrue(check("This app has no ads.", "There are no ads."), "日本語でない答えは見ない")
+    }
+
+    /// 「言葉で探す」で見つからない言い方でも、AI に渡した節に質問の言葉があれば近い説明にする
+    func testRelatedSectionsAndMissingSourceID() {
+        let ads = ManualFeed.Section(id: "ads", title: "広告", body: "広告を消す機能はありません。"), diary = ManualFeed.Section(id: "diary", title: "日記", body: "昨日の日記は直せます。"), help = ManualFeed.Section(id: "help", title: "使い方の見方", body: "「広告を消したい」のように入れます。")
+        func ids(_ question: String) -> [String] { ManualAnswerPolicy.related([ads, diary], to: question).map(\.id) }
+        XCTAssertEqual(ids("広告だけ消せる？"), ["ads"])
+        XCTAssertEqual(ids("前に書いた日記は直せる？"), ["diary"])
+        XCTAssertEqual(ids("明日の天気は？"), [])
+        XCTAssertEqual(ids("株価を教えて"), [])
+
+        XCTAssertEqual(ManualAnswerPolicy.sourceID(for: "広告を消す機能はありません。", in: [diary, ads]), "ads")
+        XCTAssertNil(ManualAnswerPolicy.sourceID(for: "広告は1日で消えます。", in: [diary, ads]))
+        XCTAssertNil(ManualAnswerPolicy.sourceID(for: "", in: [diary, ads]))
+
+        XCTAssertEqual(ManualAnswerPolicy.withoutHelp([ads, help]).map(\.id), ["ads"])
+        XCTAssertEqual(ManualAnswerPolicy.withoutHelp([help, ads]).map(\.id), ["help", "ads"], "使い方の画面についての質問では残す")
     }
 }

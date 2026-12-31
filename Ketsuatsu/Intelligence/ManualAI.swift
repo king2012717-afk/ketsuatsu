@@ -85,8 +85,17 @@ struct GeneratedManualAnswer {
 struct ManualAppleModel: ManualLanguageModel {
     /// 決まった答えがある仕事なので、毎回いちばん確からしい言葉を選ばせ、答えのばらつきを無くす。
     /// 同じ言葉をくり返して止まらなくなることがあるので、長さも決めておく
-    private let selectionOptions = GenerationOptions(sampling: .greedy, maximumResponseTokens: 200)
-    private let answerOptions = GenerationOptions(sampling: .greedy, maximumResponseTokens: 800)
+    private let selectionOptions = Self.options(maximumTokens: 200)
+    private let answerOptions = Self.options(maximumTokens: 800)
+
+    /// 毎回いちばん確かな言葉を選ばせ、長さにも上限を置く。
+    /// `samplingMode` は iOS 26 から使える（Xcode 27 の SDK で、非推奨の `sampling` に代わったもの）
+    private static func options(maximumTokens: Int) -> GenerationOptions {
+        var options = GenerationOptions()
+        options.samplingMode = .greedy
+        options.maximumResponseTokens = maximumTokens
+        return options
+    }
 
     // 段階ごとに新しいセッションにして、前の段階の文で一度に扱える量を使わないようにする
 
