@@ -14,6 +14,8 @@ struct KetsuatsuApp: App {
     @State private var consent = PrivacyConsentManager.shared
 
     init() {
+        // どの入力欄でも、キーボードの上に「完了」を出す
+        KeyboardDoneBar.shared.start()
         AnalyticsService.configure()
         // 広告 SDK はここでは起動しない。同意と ATT が終わってから PrivacyConsentManager が起動する（仕様書 1-5）。
     }

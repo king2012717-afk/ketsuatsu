@@ -1,59 +1,51 @@
 import Foundation
 
-/// AI が作った答えと、根拠にした節。根拠が1つも無い答えは作れない（`ManualAnswerPolicy.answer`）
+/// AI が選んだ説明。画面には説明の文をそのまま出し、AI に文は書かせない
 struct ManualAnswer: Equatable {
-    let text: String
-    /// 1〜3件
-    let sections: [ManualFeed.Section]
-}
-
-/// AI が返したままの答え。確かめるまで画面に出さない
-struct ManualRawAnswer: Equatable {
-    var isAnswered: Bool
-    var text: String
-    var sectionIDs: [String]
+    /// いちばん合う節
+    let section: ManualFeed.Section
+    /// ほかに合いそうな節（0〜2件）
+    let others: [ManualFeed.Section]
 }
 
 /// マニュアルへの質問に使う言語モデル。テストでは偽物に差し替える
 protocol ManualLanguageModel {
-    /// 1段階目：節の一覧から、質問に合う節の id を選ぶ
+    /// 節の一覧から、質問に合う節の id を選ぶ
     func selectSectionIDs(instructions: String, prompt: String) async throws -> [String]
-    /// 2段階目：渡した節の本文だけで答える
-    func answer(instructions: String, prompt: String) async throws -> ManualRawAnswer
 }
 
-/// マニュアルへの質問の2段階の流れ（仕様書 2-25）
+/// 質問への返事。何も出せないときは nil（「見つかりませんでした」にする）
+enum ManualReply: Equatable {
+    case answered(ManualAnswer)
+    /// AI は選べなかったが、近い説明がある（1〜3件）
+    case nearby([ManualFeed.Section])
+}
+
+/// マニュアルへの質問の流れ（仕様書 2-25）
 enum ManualAnswerer {
-    /// - Returns: 答え。マニュアルから答えられないときは nil
+    /// - Returns: 返事。合う説明も近い説明も無いときは nil
     static func answer(question input: String, sections: [ManualFeed.Section],
-                       model: some ManualLanguageModel) async throws -> ManualAnswer? {
+                       model: some ManualLanguageModel) async throws -> ManualReply? {
         guard let question = ManualAnswerPolicy.question(from: input) else { return nil }
         let ids = try await model.selectSectionIDs(
             instructions: ManualAnswerPolicy.selectionInstructions,
             prompt: ManualAnswerPolicy.selectionPrompt(question: question, sections: sections))
-        let candidates = ManualAnswerPolicy.existingSections(ids: ids, in: sections)
-        guard !candidates.isEmpty else { return nil }
-        try Task.checkCancellation()
-
-        let raw = try await model.answer(
-            instructions: ManualAnswerPolicy.answerInstructions,
-            prompt: ManualAnswerPolicy.answerPrompt(question: question, sections: candidates))
-        return ManualAnswerPolicy.answer(from: raw, candidates: candidates)
+        return ManualAnswerPolicy.reply(selected: ManualAnswerPolicy.existingSections(ids: ids, in: sections),
+                                        found: ManualSearch.search(question, in: sections),
+                                        question: question, in: sections)
     }
 }
 
-/// マニュアルへの質問で、AI に渡す文を組み立て、返ってきたものを確かめる（仕様書 2-25）。
+/// マニュアルへの質問で、AI に渡す文を組み立て、選ばれた節を確かめて並べる（仕様書 2-25）。
 ///
-/// AI の出力はそのまま信じない。節の id は実在するものだけを使い、渡した本文に無い画面の名前・数字・URL が
-/// 混ざった答えは出さない。健康の判断や助言も出さない。Foundation だけに依存し、単体テストできる。
+/// AI にさせるのは節を選ぶことだけ。選んだ id は実在するものだけを使う。
+/// Foundation だけに依存し、単体テストできる。
 enum ManualAnswerPolicy {
     static let maximumSections = 3
     /// 質問の長さの上限（文字）
     static let maximumQuestionLength = 200
-    /// 1段階目に渡す節の一覧の上限（文字）。超えるなら、よくある言い方を減らす
+    /// 渡す節の一覧の上限（文字）。超えるなら、よくある言い方を減らす
     static let maximumCatalogLength = 1_500
-    /// 2段階目に渡す本文の合計の上限（文字）。端末内のモデルが一度に扱える量（約4,000トークン）に収める
-    static let maximumBodyLength = 2_000
 
     // MARK: - 送る前
 
@@ -67,11 +59,11 @@ enum ManualAnswerPolicy {
     }
 
     static let selectionInstructions = """
-        あなたは血圧の記録アプリ「うちの血圧記録」の使い方の案内係です。
+        あなたはアプリ「うちの血圧記録」の使い方の案内係です。
         節の一覧から、質問の答えが書いてありそうな節を、合う順に最大3つ選び、その id を返してください。
         id は一覧にあるものを、そのまま書いてください。合う節が無ければ、何も選ばないでください。
         アプリの使い方と関係のない質問では、何も選ばないでください。
-        血圧の値の良し悪し・病気・治療・薬についての質問でも、何も選ばないでください。
+        質問と言葉が違っていても、意味が近い節を選んでください。
         """
 
     static func selectionPrompt(question: String, sections: [ManualFeed.Section]) -> String {
@@ -98,36 +90,6 @@ enum ManualAnswerPolicy {
         return lines(phrases: 0)
     }
 
-    static let answerInstructions = """
-        あなたは血圧の記録アプリ「うちの血圧記録」の使い方の案内係です。
-        渡された説明に書いてあることだけを使って、質問に日本語で短く答えてください。
-        説明に書いていない操作・画面の名前・数字・理由は書かないでください。推測もしないでください。
-        ボタンや画面の名前は、説明のとおりに「」で囲んで書いてください。
-        答えに使った説明の id を、必ず返してください。
-        血圧の値の良し悪し・病気・治療・薬については、答えないでください。
-        説明だけでは答えられないときは、答えられないとし、答えと id は空にしてください。
-        """
-
-    static func answerPrompt(question: String, sections: [ManualFeed.Section]) -> String {
-        var remaining = maximumBodyLength
-        var parts: [String] = []
-        for (index, section) in sections.enumerated() {
-            // 短い節で余った分は、後ろの節に回す
-            let body = shortened(section.body, to: remaining / (sections.count - index))
-            remaining -= body.count
-            parts.append("id: \(section.id)\n見出し: \(section.title)\n\(body)")
-        }
-        return "説明:\n" + parts.joined(separator: "\n\n") + "\n\n質問: \(question)"
-    }
-
-    /// 長い本文は、手順の途中で切れないように行の区切りで切る
-    private static func shortened(_ body: String, to limit: Int) -> String {
-        guard body.count > limit else { return body }
-        let head = body.prefix(limit)
-        guard let lineEnd = head.lastIndex(of: "\n") else { return String(head) }
-        return String(head[..<lineEnd])
-    }
-
     // MARK: - 返ってきたあと
 
     /// AI が返した id のうち、実在する節だけを、重なりを除いて最大3件
@@ -146,68 +108,88 @@ enum ManualAnswerPolicy {
         return result
     }
 
-    /// 画面に出してよい答えだけを返す。次のどれかなら nil。
-    /// - 答えられないと言っている・空
-    /// - 根拠の節が、渡した節の中に1つも無い
-    /// - 根拠の節に無い画面の名前（「」の中）・量や数字・URL・英字の名前が入っている
-    /// - 根拠の節に無い、体や病気についての言葉が入っている
-    static func answer(from raw: ManualRawAnswer, candidates: [ManualFeed.Section]) -> ManualAnswer? {
-        let text = raw.text.replacingOccurrences(of: "**", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard raw.isAnswered, ManualSearch.normalized(text).contains(where: \.isLetter),
-              !refusals.contains(where: text.contains) else { return nil }
-        let sources = existingSections(ids: raw.sectionIDs, in: candidates)
-        guard !sources.isEmpty, isGrounded(text, in: sources) else { return nil }
-        return ManualAnswer(text: text, sections: sources)
-    }
-
-    /// 「答えられる」としながら、答えられないと書いてくることがある
-    private static let refusals = [
-        "書かれていません", "書かれていない", "書いてありません", "記載されていません", "記載されていない",
-        "記載がありません", "記載はありません", "載っていません", "情報がありません", "情報はありません",
-        "お答えできません", "答えられません",
-    ]
-
-    static func isGrounded(_ text: String, in sections: [ManualFeed.Section]) -> Bool {
-        let source = sections.map { $0.title + "\n" + $0.body }.joined(separator: "\n")
-        let comparable = comparable(source)
-        let names = matches(of: "[「『]([^「」『』]+)[」』]", in: text).map(Self.comparable)
-        guard names.allSatisfy({ $0.isEmpty || comparable.contains($0) }) else { return false }
-
-        // 漢数字の量（「三時間」）も見る
-        guard ManualQuantity.areGrounded(text, in: source) else { return false }
-
-        // 「」で囲まない英字の名前（ほかのアプリ・機器・サイト）
-        let knownWords = Set(latinWords(in: source)).union(commonWords)
-        guard latinWords(in: text).allSatisfy(knownWords.contains) else { return false }
-
-        // このアプリは診断も助言もしない。AI が書き足した体の話を止める
-        guard medicalWords.allSatisfy({ !text.contains($0) || source.contains($0) }) else { return false }
-
-        return matches(of: #"(https?://[A-Za-z0-9./_?=&%#-]+)"#, in: text).allSatisfy(source.contains)
-    }
-
-    /// 端末やアプリを指すだけの、根拠に無くてもよい英字
-    private static let commonWords: Set<String> = ["app", "iphone", "ios"]
-
-    private static let medicalWords = [
-        "病院", "受診", "医師", "医者", "主治医", "診断", "治療", "症状", "病気", "薬", "高血圧", "低血圧",
-        "正常", "異常", "危険", "減塩", "塩分", "食事", "運動", "睡眠", "安静",
-        "医療", "体調", "高い", "高め", "高すぎ", "低い", "低め", "低すぎ",
-    ]
-
-    private static func latinWords(in text: String) -> [String] {
-        matches(of: "([A-Za-z]{2,})", in: text.precomposedStringWithCompatibilityMapping).map { $0.lowercased() }
-    }
-
-    private static func comparable(_ text: String) -> String {
-        String(ManualSearch.normalized(text).map(ManualSearch.folded))
-    }
-
-    private static func matches(of pattern: String, in text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
-            Range(match.range(at: 1), in: text).map { String(text[$0]) }
+    /// AI が選んだ節と「言葉で探す」で見つかった節から、画面に出すものを決める
+    static func reply(selected: [ManualFeed.Section], found: [ManualFeed.Section], question: String,
+                      in sections: [ManualFeed.Section]) -> ManualReply? {
+        var list = ordered(candidates(selected: selected, found: found, question: question, in: sections))
+        // 「言葉で探す」でも1つに決まる節を AI も選んでいれば、それを先頭にする
+        if found.count == 1, let only = found.first, selected.contains(only), !generalIDs.contains(only.id) {
+            list = merged([[only], list])
         }
+        guard let first = list.first else { return nil }
+        return selected.isEmpty ? .nearby(list) : .answered(ManualAnswer(section: first, others: Array(list.dropFirst())))
+    }
+
+    /// どのアプリにもある、一般的な説明の節。手順が書いてある節より先に出さない
+    private static let generalIDs: Set<String> = [
+        "app-features", "app-overview", "about", "purpose", "help", "manual-help", "in-app-help", "contact",
+    ]
+
+    /// 一般的な説明の節を後ろへ回す。ほかの順番は変えない
+    static func ordered(_ sections: [ManualFeed.Section]) -> [ManualFeed.Section] {
+        sections.filter { !generalIDs.contains($0.id) } + sections.filter { generalIDs.contains($0.id) }
+    }
+
+    /// AI が選んだ節と「言葉で探す」で見つかった節を、交互に最大3件。
+    /// どちらも無いときだけ、質問の漢字・カタカナの言葉が入っている節を使う
+    static func candidates(selected: [ManualFeed.Section], found: [ManualFeed.Section], question: String,
+                           in sections: [ManualFeed.Section]) -> [ManualFeed.Section] {
+        let both = (0..<maximumSections).flatMap { index in
+            [selected, found].compactMap { $0.indices.contains(index) ? $0[index] : nil }
+        }
+        return both.isEmpty ? relatedSections(to: question, in: sections) : merged([withoutHelp(both)])
+    }
+
+    /// 重なりを除いて、前から最大3件
+    static func merged(_ groups: [[ManualFeed.Section]]) -> [ManualFeed.Section] {
+        var result: [ManualFeed.Section] = []
+        for section in groups.joined() where result.count < maximumSections && !result.contains(where: { $0.id == section.id }) {
+            result.append(section)
+        }
+        return result
+    }
+
+    /// 質問の漢字・カタカナの言葉を、文字数で7割以上含む節。質問と長く重なる順に最大3件
+    static func relatedSections(to question: String, in sections: [ManualFeed.Section]) -> [ManualFeed.Section] {
+        let words = Set(matchedWords(in: question).filter { !$0.hasPrefix("何") && !frequentWords.contains($0) })
+        let total = words.reduce(0) { $0 + $1.count }
+        guard total > 1 else { return [] }
+        let scored = sections.enumerated().compactMap { order, section -> (order: Int, overlap: Int, section: ManualFeed.Section)? in
+            let text = ([section.title, section.body] + section.phrases + section.keywords).joined(separator: "\n")
+                .precomposedStringWithCompatibilityMapping
+            let length = words.filter(text.contains).reduce(0) { $0 + $1.count }
+            return length * 10 >= total * 7 ? (order, longestOverlap(of: question, in: text), section) : nil
+        }
+        return scored.sorted { $0.overlap == $1.overlap ? $0.order < $1.order : $0.overlap > $1.overlap }
+            .prefix(maximumSections).map(\.section)
+    }
+
+    /// どの節にも出てくる言葉
+    private static let frequentWords: Set<String> = ["方法", "場合", "時", "教"]
+
+    /// 質問の続いた文字が、そのまま入っている長さ（最も長いもの）
+    private static func longestOverlap(of question: String, in text: String) -> Int {
+        let characters = Array(question.precomposedStringWithCompatibilityMapping)
+        var best = 0
+        for start in characters.indices {
+            while start + best < characters.count, text.contains(String(characters[start...(start + best)])) { best += 1 }
+        }
+        return best
+    }
+
+    /// 続いた漢字、または2文字以上続いたカタカナ
+    private static func matchedWords(in text: String) -> [String] {
+        let plain = text.precomposedStringWithCompatibilityMapping
+        guard let regex = try? NSRegularExpression(pattern: "[\\u4E00-\\u9FFF々]+|[ァ-ヺー]{2,}") else { return [] }
+        return regex.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)).compactMap { match in
+            Range(match.range, in: plain).map { String(plain[$0]) }
+        }
+    }
+
+    /// 使い方の画面そのものの説明は、質問の例文（「広告を消したい」など）を含むので、ほかの節があれば外す
+    static func withoutHelp(_ sections: [ManualFeed.Section]) -> [ManualFeed.Section] {
+        let help: Set<String> = ["help", "help-ai", "in-app-help", "manual-help"]
+        guard let first = sections.first, !help.contains(first.id) else { return sections }
+        return sections.filter { !help.contains($0.id) }
     }
 }

@@ -146,46 +146,34 @@ struct RecordFormSections: View {
     }
 }
 
-/// テンキーには改行キーがないので、閉じる手段をキーボードの上に置く。
+/// 数値欄のキーボードのバー（`KeyboardDoneBar`）に、前後の欄へ移る矢印を足す。
 ///
-/// `Group` や `Section` に付けると中のビューごとに適用されてバーが重複するため、
-/// フォーム全体に 1 つだけ付ける形にしている。
+/// 「完了」はアプリ全体のバーが、メモの欄も含めてどの欄にも出す。SwiftUI の `.toolbar` をここで付けると、
+/// メモの欄では「完了」が効かず、入力中の文字に矢印がかぶる（2026-12-31 に確認）。
 struct NumberPadToolbar: ViewModifier {
     @FocusState.Binding var focus: RecordFormSections.Field?
+    @State private var owner = UUID()
 
     func body(content: Content) -> some View {
-        content.toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Button {
-                    move(by: -1)
-                } label: {
-                    Image(systemName: "chevron.up")
-                }
-                .disabled(focus == nil || focus == .systolic)
-
-                Button {
-                    move(by: 1)
-                } label: {
-                    Image(systemName: "chevron.down")
-                }
-                .disabled(focus == nil || focus == .pulse)
-
-                Spacer()
-
-                Button("完了") { focus = nil }
-                    .fontWeight(.semibold)
+        content
+            .onAppear {
+                KeyboardDoneBar.shared.setFieldMover(.init(
+                    owner: owner,
+                    canMove: { target(by: $0) != nil },
+                    move: { offset in
+                        // キーボードを出したまま、次（前）の入力欄へ移る
+                        if let field = target(by: offset) { focus = field }
+                    }
+                ))
             }
-        }
+            .onDisappear { KeyboardDoneBar.shared.removeFieldMover(owner: owner) }
     }
 
-    /// キーボードを出したまま、次（前）の入力欄へ移る。
-    private func move(by offset: Int) {
-        typealias Field = RecordFormSections.Field
-        guard let current = focus,
-              let index = Field.allCases.firstIndex(of: current) else { return }
-        let target = index + offset
-        guard Field.allCases.indices.contains(target) else { return }
-        focus = Field.allCases[target]
+    private func target(by offset: Int) -> RecordFormSections.Field? {
+        let fields = RecordFormSections.Field.allCases
+        guard let focus, let index = fields.firstIndex(of: focus),
+              fields.indices.contains(index + offset) else { return nil }
+        return fields[index + offset]
     }
 }
 
