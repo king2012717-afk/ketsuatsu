@@ -143,23 +143,26 @@ struct ManualView: View {
                 .accessibilityIdentifier("manualAskAI")
             case .answered(let answer):
                 VStack(alignment: .leading, spacing: 8) {
-                    AIBadge(text: "AI が作った答え")
+                    AIBadge(text: "AI が選んだ説明")
                         .accessibilityIdentifier("manualAIBadge")
-                    Text(verbatim: answer.text)
-                        .textSelection(.enabled)
+                    Text(answer.section.title)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("manualAIAnswer")
-                    Text("下の説明をもとに作りました。正しいとは限らないので、説明も確かめてください。")
+                    ManualBodyRows(text: answer.section.body)
+                        .textSelection(.enabled)
+                    Text("使い方の説明をそのまま出しています。合わないときは、ほかの説明や目次も見てください。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                ForEach(answer.sections) { section in
+                ForEach(answer.others) { section in
                     NavigationLink(value: section.id) {
-                        Label("根拠：\(section.title)", systemImage: "text.book.closed")
+                        Label("ほかの説明：\(section.title)", systemImage: "text.book.closed")
                     }
                     .accessibilityIdentifier("manualAISource-\(section.id)")
                 }
             case .nearby(let sections):
-                Text("答えを作れませんでした。近い説明はこちらです。")
+                Text("ぴったりの説明を選べませんでした。近い説明はこちらです。")
                     .foregroundStyle(.secondary)
                 ForEach(sections) { section in
                     NavigationLink(value: section.id) {
@@ -180,15 +183,15 @@ struct ManualView: View {
         } header: {
             Text("AI に質問")
         } footer: {
-            Text("上の欄に「写真を読み取れないときはどうすればいい？」のように文でも書けます。Apple Intelligence が端末の中で、使い方の説明だけをもとに答えます。")
+            Text("上の欄に「写真を読み取れないときはどうすればいい？」のように文でも書けます。Apple Intelligence が端末の中で、使い方の説明から合うものを選んで出します。")
         }
     }
 
     private func announce(_ phase: ManualAssistant.Phase) {
         switch phase {
         case .idle, .working: break
-        case .answered(let answer): AccessibilityNotification.Announcement("AI が作った答え。\(answer.text)").post()
-        case .nearby: AccessibilityNotification.Announcement("答えを作れませんでした。近い説明があります").post()
+        case .answered(let answer): AccessibilityNotification.Announcement("AI が選んだ説明。\(answer.section.title)").post()
+        case .nearby: AccessibilityNotification.Announcement("ぴったりの説明を選べませんでした。近い説明があります").post()
         case .notFound: AccessibilityNotification.Announcement("見つかりませんでした").post()
         case .failed(let message): AccessibilityNotification.Announcement(message).post()
         }
@@ -213,9 +216,7 @@ private struct ManualSectionView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(ManualBlock.blocks(from: section.body).enumerated()), id: \.offset) { _, block in
-                    row(for: block)
-                }
+                ManualBodyRows(text: section.body)
                 // 本文の「この画面の『お問い合わせ』から」に合わせる
                 if section.id == "contact" {
                     ManualContactLink()
@@ -228,6 +229,17 @@ private struct ManualSectionView: View {
         .background(Theme.pageBackground)
         .navigationTitle(section.title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// マニュアルの本文。1つの節の画面と、AI が選んだ説明の両方で使う
+private struct ManualBodyRows: View {
+    let text: String
+
+    var body: some View {
+        ForEach(Array(ManualBlock.blocks(from: text).enumerated()), id: \.offset) { _, block in
+            row(for: block)
+        }
     }
 
     @ViewBuilder

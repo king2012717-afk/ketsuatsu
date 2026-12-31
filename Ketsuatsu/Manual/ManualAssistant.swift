@@ -8,7 +8,7 @@ final class ManualAssistant: ObservableObject {
         case idle
         case working
         case answered(ManualAnswer)
-        /// 答えは作れなかったが、近い説明がある
+        /// AI は選べなかったが、近い説明がある
         case nearby([ManualFeed.Section])
         case notFound
         case failed(String)
@@ -71,7 +71,7 @@ final class ManualAssistant: ObservableObject {
         if phase != result { phase = result }
     }
 
-    /// 失敗したとき。やり直しても答えられない失敗（message が nil）なら、「言葉で探す」で見つかる説明を出す
+    /// 失敗したとき。やり直しても直らない失敗（message が nil）なら、「言葉で探す」で見つかる説明を出す
     private static func phase(for message: String?, question: String, sections: [ManualFeed.Section]) -> Phase {
         if let message { return .failed(message) }
         let near = ManualSearch.search(question, in: sections)
