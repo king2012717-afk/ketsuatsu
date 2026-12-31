@@ -176,6 +176,9 @@ struct NumberPadToolbar: ViewModifier {
                     .fontWeight(.semibold)
             }
         }
+        // アプリ全体の「完了」のバーと重ねない
+        .onAppear { KeyboardDoneBar.shared.screensWithOwnBar += 1 }
+        .onDisappear { KeyboardDoneBar.shared.screensWithOwnBar -= 1 }
     }
 
     /// キーボードを出したまま、次（前）の入力欄へ移る。
