@@ -63,4 +63,10 @@ final class ConsentPolicyTests: XCTestCase {
         XCTAssertFalse(ConsentPolicy.Choice.nonPersonalized.gdprConsent)
         XCTAssertTrue(ConsentPolicy.Choice.nonPersonalized.ccpaOptOut)
     }
+
+    /// 初回の案内（「次へ」だけ）のあとは、ATT の答えで広告の種類を決める（Guideline 5.1.1(iv)）
+    func testFirstChoiceFollowsTrackingAnswer() {
+        XCTAssertEqual(ConsentPolicy.Choice.afterTracking(authorized: true), .personalized)
+        XCTAssertEqual(ConsentPolicy.Choice.afterTracking(authorized: false), .nonPersonalized, "拒否・制限・未決定では、興味に合わせない")
+    }
 }

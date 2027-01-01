@@ -17,6 +17,11 @@ enum ConsentPolicy {
         var gdprConsent: Bool { self == .personalized }
         /// LevelPlay の CCPA の設定に渡す値（個人情報の販売・共有を拒否するか）。
         var ccpaOptOut: Bool { self == .nonPersonalized }
+
+        /// 初回の案内のあと、ATT の答えから決める選択。許可されたときだけ、興味に合わせた広告にする（Guideline 5.1.1(iv)）。
+        static func afterTracking(authorized: Bool) -> Choice {
+            authorized ? .personalized : .nonPersonalized
+        }
     }
 
     /// ATT について、次にすること。

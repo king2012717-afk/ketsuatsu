@@ -133,3 +133,22 @@ final class PrivacyConsentManager {
         LevelPlayBannerController.shared.start()
     }
 }
+
+/// 初回の案内（「次へ」だけの画面）から出す、iOS のトラッキングの確認（ATT）。
+///
+/// ATT の前に「許可する」などのボタンで進ませると、Guideline 5.1.1(iv) で差し戻される（2026-12 うちの簿記2級・3級）。
+/// そのため案内のボタンは「次へ」だけにし、広告の種類は ATT の答えで決める。あとから設定で変えられる。
+@MainActor
+enum TrackingNotice {
+    /// まだ答えていないか（このあと iOS の確認画面が出るか）
+    static var isUndetermined: Bool { ATTrackingManager.trackingAuthorizationStatus == .notDetermined }
+
+    /// 未決定なら ATT を出し、許可されているかを返す。案内の画面を出したまま呼ぶ（閉じる途中だと表示されないことがある）。
+    /// 表示されずに未決定のまま戻ったときは false。そのときは、このあとの流れがもう一度 ATT を要求する。
+    static func requestAuthorization() async -> Bool {
+        if isUndetermined {
+            _ = await ATTrackingManager.requestTrackingAuthorization()
+        }
+        return ATTrackingManager.trackingAuthorizationStatus == .authorized
+    }
+}
